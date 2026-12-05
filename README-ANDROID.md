@@ -1,0 +1,150 @@
+# Portal 2 on Android (source-recomp 0.4.0)
+
+An unofficial Android (arm64) port of the project's native Portal 2 build, done by extending
+`kanapitsas/source-recomp` 0.4.0 with an Android platform layer. Personal use with your own copy of
+the game. Written and debugged step by step with a Windows PC, a Galaxy Tab S8 Ultra and, later, a
+Galaxy S24 Ultra.
+
+## Status (5 December 2026)
+
+| | |
+|---|---|
+| Builds | **Yes.** NDK 30, API 28, arm64-v8a. `libmain.so` ~285 MB stripped, APK ~291 MB. |
+| Installs and starts | **Yes**, on the Galaxy Tab S8 Ultra (Android 16). Not yet tried on the S24 Ultra. |
+| Gets to | **the main menu and in-game** (reported by the person running it on the Tab S8 Ultra; not seen by the author), with the MP3 voices working once the Miles plugins are on the phone. |
+| Open | the main menu shows raw `#Portal2_...` localization keys (Troubleshooting 13). |
+| Not done | touch controls, lower render resolution, Vulkan/Turnip, pause/resume. |
+
+Everything marked "believed" below was reasoned from the source or the logs and not confirmed.
+
+## How it works
+
+Android is built through the project's iOS code paths: `runtime/android/TargetConditionals.h` sets
+`TARGET_OS_IPHONE` to 1 (no Cocoa window, gl4es over OpenGL ES, offline Steam stub, case-insensitive
+path recovery, minimal fontconfig). The Objective-C files of `runtime/ios` have C ports in
+`runtime/android/`:
+
+* `gl_android.c` (EGL/GLES context through SDL, gl4es hooks), `gl4es_direct.h` (direct GL calls go
+  through gl4es's lookup function: on Android its headers do not rename them like on Apple),
+* `sdl_android.c`, `lifecycle_android.c`, `power_android.c`, `metal_android.c`, `touch_android.c`,
+  `settings_android.c`.
+
+Apple headers the shared runtime includes have shims in `runtime/android/` (`mach/`, `os/lock.h`,
+`sys/sysctl.h`, `mach-o/dyld.h`, `OpenAL/`, `OpenGLES/`, `execinfo.h`); `compat.h` is force-included
+in every runtime file (pthread/stat/clock names, `shm_open`, `getloadavg`, signal-context registers).
+`xlocale.h` there only forwards to the NDK's own: a copy that replaced it broke the build once.
+
+`android/main_android.c` is the entry point (SDL calls `SDL_main`); it prepares the data folders,
+`env.txt` and `launch.args`, redirects stdout/stderr to `game.log`, and calls the runtime's main.
+
+Edits to upstream sources, all `#ifdef __ANDROID__` or equivalent: `runtime/libc.c` (errno values are
+already Linux's), `net.c` (no `sin_len`), `posix.c` (statfs), `procfs.c`, `rt.c` (no Mach),
+`profile.c` (signal registers), `sdl_video.c` (no objc header), `game_data.c` (the check says why
+it fails), `ios/game_ios.c`, `ios/gl_ios.h`, `tools/build_game.py` (`P2_CLANG`).
+
+## Requirements
+
+Windows PC (used here), Android SDK (platform, build-tools, platform-tools, **CMake** from SDK Tools),
+NDK, a JDK or Android Studio, git, Python 3; your Portal 2 Steam install and the Linux depot
+(`app_620/depot_661`), both set in `config/local.json` (`game_root`, `linux_root`); a phone with USB
+debugging on and ~15 GB free.
+
+## Build and run, in order (PowerShell, from `source-recomp-0.4.0`)
+
+Run these one at a time and stop at the first error.
+
+1. `python tools/gameprep.py --game portal2` — prepared Linux modules in `build/game/prep` (the
+   app cannot start without them; deterministic from the depot).
+2. `python android/deps/build_deps.py` — SDL2, FreeType, gl4es (+ the project's patch, with its
+   run-at-load constructor removed), OpenAL Soft, into `..\work\android-deps\arm64-v8a`.
+   A download that times out: the script tries mirrors, then tells you which file to save by hand.
+3. `python tools/build_android.py --release --jobs 4 --reuse-generated` — the lifted game C is
+   reused from `build/game/gen` (otherwise it lifts again, ~20 min). First full compile ~20 min;
+   objects are cached, later runs take seconds to minutes. Errors: `build/game/android/compile-errors.txt`
+   and `link-errors.txt`, with a de-duplicated summary printed.
+4. `python tools/android_apk.py` — debug-signed APK from the SDK tools, no Gradle.
+5. `python tools/android_data.py install`
+6. `python tools/android_data.py data` — copies `prep`, `linux` and `game` (~14 GB, resumable, then
+   copies the Miles audio plugins to `linux/bin/linux32`, opens permissions). `python tools/android_data.py prep`
+   copies only `prep` (and the plugins) again.
+7. `python tools/android_data.py run 60` — starts the game, then prints game.log, the engine
+   console, and how Android says the process ended.
+
+Two phones: `$env:ADB_SERIAL="<serial>"` (see `adb devices`); every command needs the data copied to
+that phone.
+
+## On the phone
+
+Everything is in `/sdcard/Android/data/com.p2recomp.portal2/files/`:
+`game/` (your Steam install's `bin platform update portal2 portal2_dlc1 portal2_dlc2`), `linux/`
+(the Linux depot), `prep/`, `portal2-userdata/` (written by the game), `game.log` (overwritten at each
+launch; also copied to `build/game/android/game.log` on the PC), optional `env.txt` and `launch.args`.
+Samsung's Files app cannot open that folder: use the commands below.
+
+## `tools/android_data.py` commands
+
+`install` · `data` · `prep` · `run [seconds]` · `log` · `crash` (last native crash with libmain.so frames
+resolved to functions and lines, plus the exit reason) · `check` (is `portal2_dlc2/scripts/editoritems.txt`
+on the PC and the phone) · `perms` (make adb-copied files readable by the app) · `env KEY=VALUE ...` ·
+`args -condebug ...` · `console` (the engine's console log) · `ls <folder>` · `shell`.
+
+Useful settings: `env P2_SYS_ERROR_CRASH=1` (a fatal engine error becomes a real crash with a guest
+backtrace instead of exit status 100), `env P2_IOS_MAX_FPS=30`; `args -condebug` (the engine writes
+its console to `portal2-userdata/portal2/console.log`).
+
+## Troubleshooting: what actually went wrong, and the fix
+
+1. **`build_deps.py` download timeout** (savannah.gnu.org): fixed by mirrors; or save the file under
+   `..\work\android-deps\src\`.
+2. **`build\game\prep\layout.json` missing**: run `tools/gameprep.py`.
+3. **`FileNotFoundError` at the Miles plugin step**: Windows has no `objdump` on PATH; `build_android.py`
+   now passes the NDK's `llvm-objdump`. `mssmixer.mix not found` is expected: that mixer is for
+   Half-Life 2 only (comment in `build_game.py`).
+4. **`unknown type name 'locale_t'`** in every runtime file: a shim `xlocale.h` hid the NDK's own.
+5. **Compile errors in `gl.c`, `rt.c`, ...**: no gl4es header renaming on Android; Darwin register
+   names in signal handlers (inside `#if __aarch64__`, so a Linux x86 check cannot see them); missing
+   `shm_open`/`getloadavg` in bionic API 28. All handled in `runtime/android/`.
+6. **App dies at start, backtrace in `GetHardwareExtensions`**: gl4es initializes itself at library load
+   with no GL context yet. `build_deps.py` removes that constructor; the runtime calls
+   `initialize_gl4es` itself after context creation.
+7. **"game data is incomplete ... Permission denied"** though the file is there: files pushed by `adb` belong
+   to the `shell` user and the app is denied them. `perms` fixes it (`data`, `prep`, `env`, `args` do it
+   for you). `adb shell run-as` is not a valid test: it can read what the running app cannot.
+8. **`env.txt` / `launch.args` seem ignored**: same cause (believed). The app's next build prints whether
+   each was read.
+9. **`reason=1 (EXIT_SELF) status=100`** in `crash`: the engine hit a fatal error and quits quietly
+   (`runtime/process.c`). **Cause found: the manifest lacked `android.permission.INTERNET`**, so `socket()`
+   failed with EPERM (`NET_OpenSocket`) and the engine quit. Fixed in `tools/android_apk.py`; rebuild the APK.
+10. **Log lines believed harmless**: `failed to dlopen game_shader_dx6..9.so`, `/proc is not emulated`,
+    `Could not load program cache file glshaders.cfg`.
+11. **`adb` not recognized**: it is not on PATH; the scripts find it in the SDK.
+12. **MP3 voices (announcer, GLaDOS) silent**: `pe_mssmp3.c` is built into `libmain.so` but the plugin files were
+    not on the phone. For Portal 2 they live in the Steam install (`bin/linux32/*.asi`), not in the Linux depot,
+    and `runtime/paths.c` looks for `bin/` files under `linux/`. `data` and `prep` now copy them to
+    `files/linux/bin/linux32/`.
+13. **Menu text shows raw `#Portal2_...` keys** (open). Not a device-locale problem as far as the code shows:
+    the launch passes `-language english`, the Steam stub answers "english" to all three language queries and
+    nothing in the runtime reads the Android locale. The engine is failing to load or parse
+    `resource/portal2_english.txt`. Find out with:
+    `python tools/android_data.py env P2_TRACE_FILES=english`, `run 40`, then
+    `Select-String build\game\android\game.log -Pattern "english"` (shows each open and its result).
+
+## Your devices
+
+Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1, Adreno 730, Android 16): tested. Galaxy S24 Ultra (8 Gen 3,
+Adreno 750): not tried yet. Both are Adreno, hence candidates for Turnip later; both use 4 KiB pages.
+The runtime targets API 28 (Android 9) as a minimum; that does not limit newer phones. The manifest
+targets SDK 34 on purpose (believed: Android 16 stops honouring a locked orientation on large screens
+for apps targeting it; this game needs landscape; untested).
+
+## Known gaps
+
+* **No touch controls** (the iOS ones are UIKit): SDL turns touches into mouse clicks; use a gamepad or
+  keyboard and mouse.
+* **Resolution = native screen** (2960x1848 on the tablet): heavy; a lower size needs a fixed-size
+  surface, not written.
+* **Steam** is the project's offline iOS stub: no achievements, cloud or multiplayer.
+* **Vulkan/Turnip is not included.** It needs a Vulkan Direct3D 9 renderer behind `runtime/d3d9_bridge.h`
+  (the contract the Metal one implements); DXVK's D3D9 front end is the candidate. Get the OpenGL build
+  playing first.
+* Sound, pause/resume, audio device changes: untested.

@@ -10,6 +10,9 @@
 #pragma once
 #include <GL/gl.h>
 #include <GL/glext.h>
+#ifdef __ANDROID__
+#include "android/gl4es_direct.h"   // appels directs vers gl4es (voir ce fichier)
+#endif
 #include <SDL.h>
 #include "sdl_ios.h"   // tailles en pixels pour le jeu
 

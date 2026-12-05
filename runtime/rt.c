@@ -11,6 +11,13 @@
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#ifdef __ANDROID__
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#endif
+#ifndef RT_UC_PC   // Darwin
+#define RT_UC_PC(uc) ((uintptr_t)(uc)->uc_mcontext->__ss.__pc)
+#endif
 
 uint8_t *M;
 static const uint64_t address_space = UINT64_C(1) << 32;
@@ -49,7 +56,7 @@ static void host_fault(int signal, siginfo_t *info, void *context) {
     }
 #if defined(__aarch64__)
     ucontext_t *uc = context;
-    void *pc = (void *)uc->uc_mcontext->__ss.__pc;
+    void *pc = (void *)RT_UC_PC(uc);
     Dl_info where;
     if (dladdr(pc, &where) && where.dli_sname) {
         n = snprintf(line, sizeof(line), "  in %s + %#lx\n", where.dli_sname,
@@ -288,6 +295,15 @@ static _Thread_local struct { uint32_t from_target, expected, actual; unsigned d
 
 // Lisibilité réelle d'une adresse invitée (protection de la page hôte),
 // pour les diagnostics seulement.
+#ifdef __ANDROID__
+int rt_guest_readable(uint32_t address) {
+    if (!M) return 0;
+    // Probe with a syscall that reports EFAULT instead of faulting.
+    unsigned char byte;
+    struct iovec local = {&byte, 1}, remote = {(void *)(M + address), 1};
+    return syscall(__NR_process_vm_readv, (long)getpid(), &local, 1UL, &remote, 1UL, 0UL) == 1;
+}
+#else
 int rt_guest_readable(uint32_t address) {
     if (!M) return 0;
     mach_vm_address_t region = (mach_vm_address_t)(uintptr_t)(M + address);
@@ -300,6 +316,7 @@ int rt_guest_readable(uint32_t address) {
     return kr == KERN_SUCCESS && region <= (mach_vm_address_t)(uintptr_t)(M + address) &&
            (info.protection & VM_PROT_READ);
 }
+#endif
 
 // Débogage : P2_WATCH_CALL=0x<adresse> affiche les 4 premiers arguments (et
 // les chaînes qu'ils désignent) de chaque appel invité de cette adresse.

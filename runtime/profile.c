@@ -17,6 +17,12 @@
 
 #define SLOTS 65536u
 #define DEPTH 24
+#ifndef RT_UC_PC   // Darwin (Android: runtime/android/compat.h)
+#define RT_UC_PC(uc) ((uintptr_t)(uc)->uc_mcontext->__ss.__pc)
+#define RT_UC_LR(uc) ((uintptr_t)(uc)->uc_mcontext->__ss.__lr)
+#define RT_UC_FP(uc) ((uintptr_t)(uc)->uc_mcontext->__ss.__fp)
+#endif
+
 typedef struct { uintptr_t pc, caller, caller2; int main; uintptr_t chain[DEPTH]; } Key;
 static Key keys[SLOTS];
 static uint32_t used[SLOTS];   // 0 libre, 1 en cours, 2 prêt (accès __atomic)
@@ -30,9 +36,9 @@ static void tick(int signal, siginfo_t *info, void *context) {
     uintptr_t frame = 0;
 #if defined(__aarch64__)
     ucontext_t *uc = context;
-    key.pc = (uintptr_t)uc->uc_mcontext->__ss.__pc;
-    key.caller = (uintptr_t)uc->uc_mcontext->__ss.__lr;
-    uintptr_t fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
+    key.pc = RT_UC_PC(uc);
+    key.caller = RT_UC_LR(uc);
+    uintptr_t fp = RT_UC_FP(uc);
     frame = fp;
     // Deuxième appelant : cadre courant [fp] = fp parent, [fp+8] = retour.
     if (fp && !(fp & 7)) {

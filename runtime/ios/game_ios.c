@@ -5,9 +5,10 @@
 #include <TargetConditionals.h>
 #include <stddef.h>
 #include <string.h>
-#if TARGET_OS_IPHONE
+#if TARGET_OS_IPHONE && !defined(__ANDROID__)
 #include <CoreFoundation/CoreFoundation.h>
 #endif
+#include <stdlib.h>
 
 static const rt_ios_game games[] = {
     // Le dossier « portal2-userdata » reste celui des installations existantes.
@@ -40,7 +41,9 @@ const rt_ios_game *rt_ios_game_named(const char *name) {
 const rt_ios_game *rt_ios_current_game(void) {
     static const rt_ios_game *current;
     if (current) return current;
-#if TARGET_OS_IPHONE
+#ifdef __ANDROID__
+    current = rt_ios_game_named(getenv("P2_GAME"));   // set by android/main_android.c
+#elif TARGET_OS_IPHONE
     char name[32] = "";
     CFBundleRef bundle = CFBundleGetMainBundle();
     CFTypeRef value = bundle ? CFBundleGetValueForInfoDictionaryKey(bundle, CFSTR("P2Game")) : NULL;

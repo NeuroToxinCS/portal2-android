@@ -31,6 +31,17 @@ static uint64_t sysctl_u64(const char *name) {
     return value;
 }
 
+#ifdef __ANDROID__
+// The host is Linux: its /proc/meminfo is what the guest expects.
+static int write_meminfo(FILE *out) {
+    FILE *in = fopen("/proc/meminfo", "r");
+    if (!in) return -1;
+    char line[256];
+    while (fgets(line, sizeof(line), in)) fputs(line, out);
+    fclose(in);
+    return 0;
+}
+#else
 static int write_meminfo(FILE *out) {
     uint64_t total = sysctl_u64("hw.memsize");
     vm_size_t page = 0; host_page_size(mach_host_self(), &page);
@@ -55,6 +66,7 @@ static int write_meminfo(FILE *out) {
     fprintf(out, "SwapFree:       %8llu kB\n", (unsigned long long)(swap.xsu_avail / kb));
     return 0;
 }
+#endif
 
 // Cohérent avec rt_cpuid (cpu.c) : un processeur logique, famille 6,
 // modèle 15, révision 2, fpu tsc cx8 cmov mmx fxsr sse sse2, TSC à 1 GHz.
@@ -90,6 +102,21 @@ static int write_cpuinfo(FILE *out) {
     return 0;
 }
 
+#ifdef __ANDROID__
+static int write_statm(FILE *out) {
+    unsigned long long size = 0, resident = 0;
+    FILE *in = fopen("/proc/self/statm", "r");
+    if (!in) return -1;
+    int got = fscanf(in, "%llu %llu", &size, &resident);
+    fclose(in);
+    if (got != 2) return -1;
+    // Host pages -> Linux 4 KiB pages; the virtual size is the 4 GiB guest space.
+    resident = resident * (unsigned long long)sysconf(_SC_PAGESIZE) / 4096;
+    size = (UINT64_C(1) << 32) / 4096;
+    fprintf(out, "%llu %llu 0 0 0 %llu 0\n", size, resident, resident);
+    return 0;
+}
+#else
 static int write_statm(FILE *out) {
     mach_task_basic_info_data_t info; mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return -1;
@@ -98,6 +125,7 @@ static int write_statm(FILE *out) {
     fprintf(out, "%llu %llu 0 0 0 %llu 0\n", size, resident, resident);
     return 0;
 }
+#endif
 
 static int write_cmdline(FILE *out) {
     pthread_mutex_lock(&lock);

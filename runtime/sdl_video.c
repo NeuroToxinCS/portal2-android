@@ -284,7 +284,9 @@ static int hidden_windows(void) { return RT_ENV_FLAG("P2_HIDDEN_WINDOWS"); }
 // basculée à chaud ; tailles, positions et coordonnées de souris vues par le
 // jeu sont converties. P2_RETINA=0 désactive tout (comportement d'origine).
 #include <SDL2/SDL_syswm.h>
+#ifndef __ANDROID__
 #include <objc/message.h>
+#endif
 static int display_scale_value, display_scale_forced, window_scale_value = 1;
 
 static int retina_enabled(void) {

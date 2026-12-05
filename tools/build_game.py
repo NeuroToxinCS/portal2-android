@@ -35,6 +35,9 @@ RUNTIME = ROOT / 'runtime'
 # préfixe Homebrew ou bundle précompilé, voir localconfig.host_prefix.
 HOST_CFLAGS, HOST_LIBS = localconfig.host_flags()
 WARNINGS = ['-Wall', '-Wextra', '-Werror']
+# P2_CLANG: full path of the compiler to use instead of the first clang on PATH
+# (the Android build points it at the NDK's clang).
+CLANG = os.environ.get('P2_CLANG', 'clang')
 DEBUG = {'full': '-g', 'lines': '-gline-tables-only', 'none': '-g0'}
 # Generated functions name `CPU *restrict c` hundreds of times; past LLVM's
 # default capture-tracking budget clang assumes guest stores may alias *c and
@@ -225,7 +228,7 @@ def compile_units(units, cache, jobs, compiler_identity):
         temporary = obj.with_name(f'.{obj.name}.{os.getpid()}.tmp')
         started = time.time()
         # cwd: the flags keep their relative -Iruntime (part of the object keys).
-        result = subprocess.run(['clang', '-c', *flags, str(source), '-o', str(temporary)],
+        result = subprocess.run([CLANG, '-c', *flags, str(source), '-o', str(temporary)],
                                 capture_output=True, text=True, cwd=ROOT)
         if result.returncode:
             temporary.unlink(missing_ok=True)
@@ -334,7 +337,7 @@ def main():
     unimplemented = sorted({imports[a] for a in manifest['used_imports']} - lift.SHIMS)
     if unimplemented:
         print('Runtime traps for unimplemented imports: ' + ', '.join(unimplemented))
-    identity = subprocess.run(['clang', '--version'], capture_output=True, text=True, check=True).stdout
+    identity = subprocess.run([CLANG, '--version'], capture_output=True, text=True, check=True).stdout
     memory = (['-DRT_FAST_MEMORY'] if args.fast_memory else []) + (['-DRT_TRACED_CALLS'] if args.traced_calls else [])
     program = layout['program']
     if program == 'vbsp_linux':
@@ -368,7 +371,7 @@ def main():
     temporary = args.out.with_name(f'.{args.out.name}.tmp')
     link_flags = (['-fprofile-instr-generate'] if args.pgo_generate else []) + \
         ([f'-Wl,-order_file,{args.order_file}'] if args.order_file else [])
-    subprocess.run(['clang', f'@{response}', *HOST_LIBS, *link_flags, '-o', str(temporary)], check=True)
+    subprocess.run([CLANG, f'@{response}', *HOST_LIBS, *link_flags, '-o', str(temporary)], check=True)
     os.replace(temporary, args.out)
     link_time = time.time() - link_started
     removed = collect_garbage(cache, digest(runtime_flags, generated_flags), objects)

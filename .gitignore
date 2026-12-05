@@ -3,3 +3,6 @@ build/
 __pycache__/
 config/local.json
 deps/
+build-log.txt
+*.apk
+*.idsig
