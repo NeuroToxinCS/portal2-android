@@ -158,6 +158,29 @@ The runtime targets API 28 (Android 9) as a minimum; that does not limit newer p
 targets SDK 34 on purpose (believed: Android 16 stops honouring a locked orientation on large screens
 for apps targeting it; this game needs landscape; untested).
 
+## Repository and history
+
+This folder is a local git repository (no remote). Commits: upstream 0.4.0 (archive of upstream commit
+`0301551`), the Android port as received (`android-port-overlay (15).zip`), then fixes on top.
+`git diff HEAD~1` shows the latest fixes, `git diff <upstream commit>` every change made for Android.
+The 16 numbered `android-port-overlay*.zip` files in the parent folder are earlier port versions
+(numbered by download order, base name first); they were not imported.
+
+## Not documented / not verified yet
+
+* **Exact tool versions**: NDK 30 and API 28 are known; JDK, CMake and build-tools versions used for the
+  first working build are not recorded (`android_apk.py` found build-tools 36.0.0, platform android-37).
+* **Earlier port history**: why each overlay version changed is only in the Claude chats used to write it;
+  the zips were not compared one by one.
+* **Believed, not confirmed**: troubleshooting 8 (env.txt / launch.args ignored), 10 (harmless log lines),
+  the targetSdk 34 orientation reason, and why Roboto is not indexed (14).
+* **Untested**: pause/resume, controller reconnect mid-level, save/load across restarts, long sessions
+  (heat, memory), Bluetooth audio, settings persistence, the Galaxy S24 Ultra.
+* **One menu freeze** (5 Dec, a build with extra controller logging) was seen once and not reproduced.
+* **Performance**: in-level FPS drops below 20 on the Tab S8 Ultra (40-50 elsewhere); not profiled yet.
+  Rendering is at native resolution (2960x1848) through gl4es, which is the first suspect.
+* `README.md`, `STATUS.md` and the project `CLAUDE.md` still describe Mac/iOS only and do not point here.
+
 ## Known gaps
 
 * **No touch controls** (the iOS ones are UIKit): SDL turns touches into mouse clicks; use a gamepad or
