@@ -650,6 +650,11 @@ static int sdl_video(CPU *c, const char *name) {
         // le joueur dans l'environnement est gardée.
         if (flags & SDL_INIT_VIDEO) setenv("SDL_MAC_PRESS_AND_HOLD", "0", 0);
 #endif
+#ifdef __ANDROID__
+        // SDL Android lists the accelerometer as joystick #0, and the engine makes
+        // joystick #0 the active one: keep it out so a real gamepad gets the slot.
+        SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
+#endif
         r = (uint32_t)(!strcmp(n, "Init") ? SDL_Init(flags) : SDL_InitSubSystem(flags));
     } else if (!strcmp(n, "QuitSubSystem")) SDL_QuitSubSystem(rt_arg32(c, 0));
     else if (!strcmp(n, "WasInit")) r = SDL_WasInit(rt_arg32(c, 0));

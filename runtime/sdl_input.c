@@ -17,6 +17,7 @@
 #if TARGET_OS_IPHONE
 #include "ios/sdl_ios.h"   // coordonnées en pixels pour le jeu
 #endif
+#include <pthread.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -199,17 +200,53 @@ static Watch *watches;
 static void log_input_event(const SDL_Event *e);
 int rt_input_logging(void);   // P2_INPUT_LOG, défini plus bas
 
+static int invoke_watch(CPU *c, uint32_t function, uint32_t userdata, SDL_Event *event);
+
+// Android : SDL pousse les événements manette depuis le thread Java (pas de shim
+// en cours). Le moteur ne lit la manette que par son observateur : on garde ces
+// événements (sans chaîne) et on les livre au prochain SDL_PollEvent invité.
+#define DEFERRED_MAX 256
+static struct { uint32_t function, userdata; SDL_Event event; } deferred[DEFERRED_MAX];
+static unsigned deferred_head, deferred_count;
+static pthread_mutex_t deferred_lock = PTHREAD_MUTEX_INITIALIZER;
+static int watch_registered(uint32_t function, uint32_t userdata) {
+    for (Watch *w = watches; w; w = w->next) if (w->function == function && w->userdata == userdata) return 1;
+    return 0;
+}
+static void deliver_deferred_watches(CPU *c) {
+    for (;;) {
+        pthread_mutex_lock(&deferred_lock);
+        if (!deferred_count) { pthread_mutex_unlock(&deferred_lock); return; }
+        unsigned i = deferred_head;
+        deferred_head = (deferred_head + 1) % DEFERRED_MAX;
+        --deferred_count;
+        uint32_t function = deferred[i].function, userdata = deferred[i].userdata;
+        SDL_Event event = deferred[i].event;
+        pthread_mutex_unlock(&deferred_lock);
+        if (watch_registered(function, userdata)) invoke_watch(c, function, userdata, &event);
+    }
+}
+
 static int watch_trampoline(void *opaque, SDL_Event *event) {
     Watch *w = opaque;
     if (!rt_sdl_event_is_sdl2(event->type)) return 1;   // inconnu de SDL2 : invisible pour l'invité
     log_input_event(event);   // le jeu peut consommer les entrées par observateur plutôt que par PollEvent
     CPU *c = rt_shim_cpu();
     if (!c) {
-        static _Atomic int reported;
-        if (rt_input_logging() && !reported++)
-            fprintf(stderr, "[input] event watch %#x called on a host thread outside any guest SDL call: skipped\n", w->function);
+        if (!string_event(event->type) && event->type != SDL_TEXTEDITING_EXT) {
+            pthread_mutex_lock(&deferred_lock);
+            if (deferred_count < DEFERRED_MAX) {
+                unsigned i = (deferred_head + deferred_count++) % DEFERRED_MAX;
+                deferred[i].function = w->function; deferred[i].userdata = w->userdata; deferred[i].event = *event;
+            }
+            pthread_mutex_unlock(&deferred_lock);
+        }
         return 1;
     }
+    return invoke_watch(c, w->function, w->userdata, event);
+}
+
+static int invoke_watch(CPU *c, uint32_t function, uint32_t userdata, SDL_Event *event) {
     uint32_t saved_esp = c->esp;
     uint32_t buffer = (c->esp - 128) & ~15u;   // copie i386 sur la pile invitée
     c->esp = buffer;
@@ -218,8 +255,8 @@ static int watch_trampoline(void *opaque, SDL_Event *event) {
     if (string_event(event->type)) strings[0] = R32(buffer + I386_DROP_FILE);
     if (event->type == SDL_TEXTEDITING_EXT) strings[1] = R32(buffer + I386_EDITEXT_TEXT);
     uint32_t saved_eax = c->eax, saved_ecx = c->ecx, saved_edx = c->edx;
-    uint32_t args[2] = {w->userdata, buffer};
-    uint32_t result = rt_invoke(c, w->function, args, 2);
+    uint32_t args[2] = {userdata, buffer};
+    uint32_t result = rt_invoke(c, function, args, 2);
     c->eax = saved_eax; c->ecx = saved_ecx; c->edx = saved_edx;
     c->esp = saved_esp;
     // La chaîne reste la propriété de SDL pour un observateur : copie temporaire.
@@ -428,6 +465,7 @@ static int sdl_input_shim(CPU *c, const char *name) {
         uint32_t guest = rt_arg32(c, 0);
         if (guest) rt_write_span(c, guest, GUEST_EVENT_SIZE);
         rt_native_plugins_events();   // greffons natifs (native_plugin.c)
+        deliver_deferred_watches(c);  // manette Android : événements vus hors du thread invité
         int got; poll_into(c, guest, &got);
         c->eax = (uint32_t)got;
     } else if (!strcmp(n, "WaitEventTimeout")) {
@@ -498,6 +536,11 @@ static int sdl_input_shim(CPU *c, const char *name) {
         SDL_SetModState((SDL_Keymod)rt_arg32(c, 0));
     } else if (!strcmp(n, "NumJoysticks")) {
         c->eax = (uint32_t)SDL_NumJoysticks();
+        if (rt_input_logging()) {
+            fprintf(stderr, "[input] %u NumJoysticks = %d (joystick subsystem %s)\n", SDL_GetTicks(), (int)c->eax,
+                    SDL_WasInit(SDL_INIT_JOYSTICK) ? "on" : "off");
+            for (int i = 0; i < (int)c->eax; ++i) fprintf(stderr, "[input]   #%d %s\n", i, SDL_JoystickNameForIndex(i));
+        }
     } else if (!strcmp(n, "IsGameController")) {
         c->eax = SDL_IsGameController((int)rt_arg32(c, 0)) ? 1 : 0;
         if (rt_input_logging()) fprintf(stderr, "[input] device %u is game controller: %u\n", rt_arg32(c, 0), c->eax);

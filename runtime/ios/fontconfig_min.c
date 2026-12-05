@@ -181,11 +181,20 @@ void FcDefaultSubstitute(FcPattern *p) { (void)p; }
 
 // Familles Windows/Linux que Source demande souvent, et leur équivalent iOS.
 static const char *alias(const char *family) {
+#ifdef __ANDROID__
+    // Android has none of the iOS families below: map to what /system/fonts has.
+    static const char *table[][2] = {
+        {"Lucida Console", "Droid Sans Mono"}, {"Courier", "Droid Sans Mono"}, {"Courier New", "Droid Sans Mono"},
+        {"monospace", "Droid Sans Mono"}, {"Menlo", "Droid Sans Mono"},
+        {"serif", "Noto Serif"}, {"Times New Roman", "Noto Serif"},
+    };
+#else
     static const char *table[][2] = {
         {"Tahoma", "Verdana"}, {"Lucida Console", "Menlo"}, {"Courier", "Courier New"},
         {"Marlett", "Arial"}, {"DejaVu Sans", "Helvetica"}, {"Liberation Sans", "Arial"},
         {"sans-serif", "Helvetica"}, {"monospace", "Menlo"}, {"serif", "Times New Roman"},
     };
+#endif
     for (size_t i = 0; i < sizeof(table) / sizeof(*table); ++i)
         if (!strcasecmp(family, table[i][0])) return table[i][1];
     return NULL;
@@ -229,8 +238,14 @@ FcPattern *FcFontMatch(FcConfig *c, FcPattern *p, FcResult *result) {
     const Font *best = NULL;
     int best_score = -1;
     pthread_mutex_lock(&index_lock);
-    for (int pass = 0; pass < 2 && !best; ++pass) {
-        const char *want = pass ? "Helvetica" : family;   // repli : une police par défaut
+#ifdef __ANDROID__
+    // Pas de Helvetica sur Android : Roboto, puis Droid Sans (a une vraie graisse Bold).
+    static const char *fallbacks[] = {NULL, "Roboto", "Droid Sans"};
+#else
+    static const char *fallbacks[] = {NULL, "Helvetica"};
+#endif
+    for (int pass = 0; pass < (int)(sizeof(fallbacks) / sizeof(*fallbacks)) && !best; ++pass) {
+        const char *want = pass ? fallbacks[pass] : family;   // repli : une police par défaut
         for (int i = 0; i < font_count; ++i) {
             int f = family_score(want, fonts[i].family);
             if (!f) continue;

@@ -12,7 +12,7 @@ Galaxy S24 Ultra.
 | Builds | **Yes.** NDK 30, API 28, arm64-v8a. `libmain.so` ~285 MB stripped, APK ~291 MB. |
 | Installs and starts | **Yes**, on the Galaxy Tab S8 Ultra (Android 16). Not yet tried on the S24 Ultra. |
 | Gets to | **the main menu and in-game** (reported by the person running it on the Tab S8 Ultra; not seen by the author), with the MP3 voices working once the Miles plugins are on the phone. |
-| Open | the main menu shows raw `#Portal2_...` localization keys (Troubleshooting 13). |
+| Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16). |
 | Not done | touch controls, lower render resolution, Vulkan/Turnip, pause/resume. |
 
 Everything marked "believed" below was reasoned from the source or the logs and not confirmed.
@@ -122,12 +122,33 @@ its console to `portal2-userdata/portal2/console.log`).
     not on the phone. For Portal 2 they live in the Steam install (`bin/linux32/*.asi`), not in the Linux depot,
     and `runtime/paths.c` looks for `bin/` files under `linux/`. `data` and `prep` now copy them to
     `files/linux/bin/linux32/`.
-13. **Menu text shows raw `#Portal2_...` keys** (open). Not a device-locale problem as far as the code shows:
-    the launch passes `-language english`, the Steam stub answers "english" to all three language queries and
-    nothing in the runtime reads the Android locale. The engine is failing to load or parse
-    `resource/portal2_english.txt`. Find out with:
-    `python tools/android_data.py env P2_TRACE_FILES=english`, `run 40`, then
-    `Select-String build\game\android\game.log -Pattern "english"` (shows each open and its result).
+13. **Menu text shows raw `#Portal2_...` keys** (fixed 5 Dec 2026, confirmed on the Tab S8 Ultra). The files
+    were found and opened; the conversion failed. Localization files are UCS-2 text and the engine converts
+    them with `iconv_open("UCS-4LE", "UCS-2LE")`. macOS's libiconv knows those names; bionic's iconv (API 28+)
+    only knows UTF-16/UTF-32, so `iconv_open` failed and every string stayed a key. `runtime/iconv.c` now maps
+    `UCS-2LE`→`UTF-16LE`, `UCS-4LE`/`WCHAR_T`→`UTF-32LE` on Android. Loading only the first copy of each
+    file (e.g. `portal2_dlc2/resource/basemodui_english.txt`) is normal engine behaviour, not the bug.
+    To trace file opens: `python tools/android_data.py env P2_TRACE_FILES=english`, `run 40`, then
+    `Select-String build\game\android\game.log -Pattern "english"`.
+14. **Menu fonts all look like the clock font** (fixed 5 Dec 2026, confirmed on the Tab S8 Ultra).
+    `runtime/ios/fontconfig_min.c` fell back to "Helvetica" (iOS only), so the first indexed font
+    (`/system/fonts/AndroidClock.ttf`) replaced Impact, Trade Gothic Bold and others. On Android it now falls
+    back to Roboto, then Droid Sans (real Bold face), with monospace → Droid Sans Mono and serif → Noto Serif.
+    Roboto is not picked on the Tab S8 Ultra (believed: its variable-font file is not indexed by this
+    FreeType build), so Droid Sans is what is used. For the original look, copy the real fonts (e.g.
+    `impact.ttf`) to a folder on the phone and add it to `P2_FONT_DIRS` (colon-separated, include
+    `/system/fonts`).
+16. **Xbox controller not working** (fixed 5 Dec 2026, Xbox Series X controller over Bluetooth, menu and
+    in-level confirmed on the Tab S8 Ultra). Two causes: (a) SDL Android lists the accelerometer as joystick #0
+    and the engine made it the active one; `runtime/sdl_video.c` sets `SDL_HINT_ACCELEROMETER_AS_JOYSTICK=0`
+    before `SDL_Init`. (b) The engine reads the controller only through `SDL_AddEventWatch`, and SDL Android
+    pushes controller events from its Java thread, where no guest CPU exists, so the runtime skipped them.
+    `runtime/sdl_input.c` now queues such events and delivers them to the watch at the next guest
+    `SDL_PollEvent`. `P2_INPUT_LOG=1` lists joysticks found and logs controller events.
+15. **Building from a different folder**: the object cache does not carry over, so the first compile is a
+    full one (~15 min). `build_android.py` and `android_apk.py` both take `--deps <path>` when the
+    dependencies are not in `../work/android-deps/arm64-v8a`; if `android_apk.py` fails, `install` puts the
+    *previous* APK on the phone.
 
 ## Your devices
 

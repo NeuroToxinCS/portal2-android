@@ -20,6 +20,20 @@
 static int encoding(CPU *c, uint32_t address, char *out, size_t size) {
     uint32_t length = rt_string_length(c, address);
     const char *name = GPTR(address);
+#ifdef __ANDROID__
+    // Bionic's iconv knows UTF-16/UTF-32 but not the UCS-2/UCS-4 names the engine
+    // uses (localization files are UCS-2LE): iconv_open fails and menus show raw
+    // #tokens. Same byte layouts for the BMP, so map them.
+    static const char *aliases[][2] = {
+        {"WCHAR_T", "UTF-32LE"}, {"UCS-4LE", "UTF-32LE"}, {"UCS-4", "UTF-32"},
+        {"UCS-2LE", "UTF-16LE"}, {"UCS-2", "UTF-16"},
+    };
+    for (size_t i = 0; i < sizeof(aliases) / sizeof(*aliases); ++i) {
+        size_t n = strlen(aliases[i][0]);
+        if (!strncasecmp(name, aliases[i][0], n) && (name[n] == 0 || name[n] == '/'))
+            return snprintf(out, size, "%s%s", aliases[i][1], name + n) < (int)size;
+    }
+#endif
     if (!strncasecmp(name, "WCHAR_T", 7) && (name[7] == 0 || name[7] == '/'))
         return snprintf(out, size, "UCS-4LE%s", name + 7) < (int)size;
     if (length >= size) return 0;
