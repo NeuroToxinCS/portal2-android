@@ -177,8 +177,18 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
 * **Untested**: pause/resume, controller reconnect mid-level, save/load across restarts, long sessions
   (heat, memory), Bluetooth audio, settings persistence, the Galaxy S24 Ultra.
 * **One menu freeze** (5 Dec, a build with extra controller logging) was seen once and not reproduced.
-* **Performance**: in-level FPS drops below 20 on the Tab S8 Ultra (40-50 elsewhere); not profiled yet.
-  Rendering is at native resolution (2960x1848) through gl4es, which is the first suspect.
+* **Performance**: 10-40 FPS in levels on the Tab S8 Ultra. Measured 5 Dec (`sp_a1_intro3`, standing still,
+  `P2_FRAME_TIMES`): 12.6 FPS at 1920x1200 and 13.6 at 960x600, so it is **CPU-bound, not resolution-bound**.
+  The main thread uses ~70 ms CPU per frame; median frame 16 ms with frequent 130+ ms spikes (suspects:
+  shader compiles through gl4es, DXT textures decompressed on upload since `LIBGL_NODOWNSAMPLING`, guest
+  code). The game renders at 1920x1200 (`-w/-h` from the packaged `launch.args`), then scales to the screen.
+  `P2_PROFILE` produced no file on Android in one try; not investigated.
+* **Portals render as if only one is open**: you can walk through, but neither portal shows the view through
+  the other (on PC they do). Portal 2 draws portal views with the stencil buffer; stencil 8 is requested and
+  `GL_OES_packed_depth_stencil` is used, so the cause is likely in togl/gl4es stencil or render-target
+  handling. Not investigated.
+* **Crash or close when loading a save** (reported 5 Dec, log overwritten by later test runs): reproduce,
+  then `python tools/android_data.py crash`.
 * `README.md`, `STATUS.md` and the project `CLAUDE.md` still describe Mac/iOS only and do not point here.
 
 ## Known gaps
