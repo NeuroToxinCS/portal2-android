@@ -353,7 +353,7 @@ static void upload_log(CPU *c, const char *name) {
             R32(a), (int)R32(a + 4), (int)R32(a + 8), (int)R32(a + 12), (int)R32(a + 16), (int)R32(a + 20), R32(a + 24), R32(a + 28));
 }
 static void pass_draw_detail(void) {
-    char line[768]; int n = snprintf(line, sizeof(line), "    tracé%s", pass_blend ? "" : " opaque");
+    char line[1024]; int n = snprintf(line, sizeof(line), "    tracé%s", pass_blend ? "" : " opaque");
     if (pass_blend)
         n += snprintf(line + n, sizeof(line) - (size_t)n, " mélange %#x %#x / %#x %#x éq %#x",
                       pass_src, pass_dst, pass_src_a, pass_dst_a, pass_equation);
@@ -386,6 +386,18 @@ static void pass_draw_detail(void) {
             if (loc < 0) continue;
             get_uniformiv((GLuint)program, loc, &v);
             n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%d", names[k], v);
+        }
+        // Couleur des deux premières lumières (vc[27], vc[32]) et cube ambiant (vc[21..26]) des modèles.
+        static void (*get_uniformfv)(GLuint, GLint, GLfloat *);
+        if (!get_uniformfv) get_uniformfv = rt_host_gl_symbol(NULL, "glGetUniformfv");
+        static const int slots[] = {27, 32, 21, 24};
+        for (int k = 0; program && get_uniformfv && k < 4 && n < (int)sizeof(line) - 60; ++k) {
+            char name[16]; snprintf(name, sizeof(name), "vc[%d]", slots[k]);
+            GLint loc = get_location((GLuint)program, name);
+            if (loc < 0) continue;
+            GLfloat v[4] = {0};
+            get_uniformfv((GLuint)program, loc, v);
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " vc%d=%.3g,%.3g,%.3g,%.3g", slots[k], v[0], v[1], v[2], v[3]);
         }
     }
     pass_printf("%s\n", line);

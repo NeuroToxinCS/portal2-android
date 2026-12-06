@@ -231,6 +231,12 @@ its console to `portal2-userdata/portal2/console.log`).
     logs per draw the current program and its `i0`/`b0-b3` values: looking at the dark moving panel, model
     draws had `i0` = 1 or 2 (3 draws 0): **the light count arrives**, so that path is ruled out. Next
     suspects: the light/ambient-cube values in the `vc[]` array, and self-illumination (GLaDOS's eye).
+    Light values (pass trace now also logs `vc[27]`, `vc[32]`, `vc[21]`, `vc[24]` per draw): in a frame
+    looking at a dark door (83 draws) **no draw used the light-loop shaders**, so the door is lit another
+    way (likely baked per-vertex lighting of a static prop, or a different shader). Next: map program ids
+    to the dumped sources (log the program id at link time with the dump file name) to see which shader
+    draws the door. Alternative under consideration: desktop OpenGL through Zink on Turnip (Vulkan),
+    which removes gl4es, the ES conversion and the sRGB emulation in one step.
     Ruled out 6 Dec: a missing sRGB encode on the default framebuffer (`P2_SRGB_STATS=1` counts draws to
     FBO 0 with GL_FRAMEBUFFER_SRGB on: 0 in 220,000 draws; `P2_SRGB_DEFAULT_FB=1` therefore changes nothing).
     Next: compare the engine's light-style values/scales (console, or a hook in the lifted code) with
