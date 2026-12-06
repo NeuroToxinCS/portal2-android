@@ -149,7 +149,7 @@ def main():
     # 1. manifest + assets (launch.args) -> base.apk
     base = work / 'base.apk'
     link = [aapt2, 'link', '-o', base, '-I', android_jar, '--manifest', work / 'AndroidManifest.xml',
-            '--min-sdk-version', '28', '--target-sdk-version', '34']
+            '--min-sdk-version', '29', '--target-sdk-version', '34']
     if (android / 'assets').is_dir():
         link += ['-A', android / 'assets']
     run(link)

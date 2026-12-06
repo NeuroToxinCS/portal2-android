@@ -105,7 +105,12 @@ static const GLubyte *es_get_string(GLenum name) {
 // ES que gl4es produit à partir du GLSL de togl (journal + source, 20 premiers),
 // paramètres de texture notables et combinaisons d'envoi de texture (plus bas).
 // Build de débogage seulement (RT_IOS_DEBUG_BUILD, env_ios.h), comme les autres diagnostics de ce fichier.
-static int trace_enabled(void) { return RT_IOS_DEBUG_BUILD && RT_IOS_ENV_FLAG("P2_IOS_GL_TRACE", 0); }
+// Android : P2_GL_TRACE=1 l'active aussi dans un build normal (lu une fois).
+static int trace_enabled(void) {
+    static int release = -1;
+    if (release < 0) release = getenv("P2_GL_TRACE") != NULL;
+    return release || (RT_IOS_DEBUG_BUILD && RT_IOS_ENV_FLAG("P2_IOS_GL_TRACE", 0));
+}
 static void (*es_compile_shader)(GLuint);
 static void (*es_link_program)(GLuint);
 static void es_compile(GLuint shader) {
@@ -315,7 +320,13 @@ static void *gles_function(const char *name) {
     if (!strcmp(name, "glShaderSource")) { es_shader_source = dlsym(gles, name); return (void *)shader_source; }
     if (trace_enabled()) {
         if (!strcmp(name, "glCompileShader")) { es_compile_shader = dlsym(gles, name); return (void *)es_compile; }
-        if (!strcmp(name, "glLinkProgram")) { es_link_program = dlsym(gles, name); return (void *)es_link; }
+        if (!strcmp(name, "glLinkProgram")) {   // trace + même chemin que sans trace (cache p2_bgra)
+            es_link_program_always = dlsym(gles, name);
+            es_get_uniform_location = dlsym(gles, "glGetUniformLocation");
+            es_uniform1i = dlsym(gles, "glUniform1i");
+            es_link_program = link_program_always;
+            return (void *)es_link;
+        }
     }
     if (!strcmp(name, "glLinkProgram")) {
         es_link_program_always = dlsym(gles, name);

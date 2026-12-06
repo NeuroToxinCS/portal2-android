@@ -39,7 +39,7 @@ import lift
 import localconfig
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_API = 28   # Android 9: iconv, aligned_alloc, getifaddrs and the rest of what the runtime calls
+DEFAULT_API = 29   # Android 10: native ELF TLS (API 28 compiles every _Thread_local as emulated TLS, ~9% of the main thread); iconv, aligned_alloc, getifaddrs...
 # runtime/ios/*.c compiled on Android: the offline Steam stub, the GLES3 shader/sRGB
 # adaptations, case-insensitive path recovery, the minimal fontconfig, the menu/game
 # state detector and the game profile. (Touch controls, gyro and back taps are
