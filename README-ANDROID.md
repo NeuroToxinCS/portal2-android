@@ -217,6 +217,11 @@ its console to `portal2-userdata/portal2/console.log`).
     So the lightmap **composition on the CPU** (lifted engine code adding light styles) is the prime suspect,
     not the GPU path; the whole game being dim (user: always, everywhere) fits the same cause. Every 16-bit
     upload is followed by GL error 0x500, possibly stale from an earlier call (not yet isolated).
+    Caution: the sampling (every 7th texel, one channel) could miss a small brightened area; a full diff
+    against the previous upload is still needed before calling it CPU-side. Upstream's docs say the iPhone
+    gl4es path is also "too dark" and Metal fixes it, which points at the GL ES chain instead.
+    Ruled out 6 Dec: a missing sRGB encode on the default framebuffer (`P2_SRGB_STATS=1` counts draws to
+    FBO 0 with GL_FRAMEBUFFER_SRGB on: 0 in 220,000 draws; `P2_SRGB_DEFAULT_FB=1` therefore changes nothing).
     Next: compare the engine's light-style values/scales (console, or a hook in the lifted code) with
     expected ones; suspects are float semantics of lifted SSE code on an arm64 host (flush-to-zero/DAZ,
     conversion rounding).

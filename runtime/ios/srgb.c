@@ -92,8 +92,12 @@ static unsigned char object_flags(GLuint object) {
     return object & RENDERBUFFER_BIT ? byte_get(&renderbuffers, object & ~RENDERBUFFER_BIT) : byte_get(&textures, object);
 }
 // Sorties du shader à encoder en sRGB pour le FBO de tracé (bit i : sortie i).
+// P2_SRGB_DEFAULT_FB=1 : le tampon par défaut (FBO 0) compte comme sRGB, comme le
+// tampon sRGB-capable de macOS : GL_FRAMEBUFFER_SRGB y encode alors la sortie 0.
+static int default_fb_srgb(void) { static int on = -1; if (on < 0) on = getenv("P2_SRGB_DEFAULT_FB") && atoi(getenv("P2_SRGB_DEFAULT_FB")); return on; }
 static GLint srgb_outputs(GLuint fbo) {
-    if (!fbo || fbo >= fbo_count || !fbos[fbo].used) return 0;
+    if (!fbo) return default_fb_srgb();
+    if (fbo >= fbo_count || !fbos[fbo].used) return 0;
     GLint mask = 0;
     for (int o = 0; o < OUTPUTS; ++o) {
         int a = fbos[fbo].draw[o];
@@ -280,6 +284,10 @@ static void compressed_tex_image_2d(GLenum t, GLint l, GLenum i, GLsizei w, GLsi
 
 // P2_IOS_SRGB_TRACE=1 : statistiques toutes les 2 000 tracés (build de débogage).
 static void trace(const GLint *value, const ProgramState *s) {
+    static int release = -1; if (release < 0) release = getenv("P2_SRGB_STATS") != NULL;   // aussi en release
+    if (!release && (!RT_IOS_DEBUG_BUILD || !RT_IOS_ENV_FLAG("P2_IOS_SRGB_TRACE", 0))) return;
+    static unsigned long fb0_srgb; fb0_srgb += !draw_fbo && framebuffer_srgb;
+    if (release) { static unsigned long n; if (++n % 20000 == 0) fprintf(stderr, "[srgb-stats] draws %lu, to FBO 0 with FRAMEBUFFER_SRGB on %lu\n", n, fb0_srgb); }
     if (!RT_IOS_DEBUG_BUILD || !RT_IOS_ENV_FLAG("P2_IOS_SRGB_TRACE", 0)) return;
     static unsigned long draws, srgb_on, fbo_srgb, writes, reads, no_loc, borders, border_loc;
     ++draws; srgb_on += framebuffer_srgb != 0; reads += (value[0] | value[1] | value[2]) != 0;
