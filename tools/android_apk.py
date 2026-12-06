@@ -38,9 +38,14 @@ MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />   <!-- no INTERNET: socket() fails with EPERM, the engine exits (status 100) -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Optional public data folder /sdcard/Portal2 (android/main_android.c): "all files access" on
+         Android 11+, the legacy storage permissions on Android 10 -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <application android:label="Portal 2" android:allowBackup="false" android:hasCode="true" android:debuggable="true"
         android:extractNativeLibs="true" android:largeHeap="true" android:hardwareAccelerated="true" android:isGame="true"
-        android:resizeableActivity="false">
+        android:resizeableActivity="false" android:requestLegacyExternalStorage="true">
         <activity android:name=".P2Activity" android:label="Portal 2" android:exported="true"
             android:launchMode="singleInstance" android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
@@ -55,9 +60,39 @@ MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
 '''
 ACTIVITY = '''package {package};
 
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
+import java.io.File;
 import org.libsdl.app.SDLActivity;
 
 public class P2Activity extends SDLActivity {{
+    // Game data in the public folder /sdcard/Portal2 (copied with any file manager) instead of
+    // Android/data/<package>/files: ask for the storage permission once, when the private folder
+    // has no game data. The native side (android/main_android.c) picks the folder.
+    @Override
+    protected void onCreate(Bundle state) {{
+        super.onCreate(state);
+        File own = getExternalFilesDir(null);
+        if (own != null && new File(own, "game").isDirectory()) return;
+        if (Build.VERSION.SDK_INT >= 30) {{
+            if (!Environment.isExternalStorageManager()) {{
+                try {{
+                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                             Uri.parse("package:" + getPackageName())));
+                }} catch (Exception e) {{
+                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
+                }}
+            }}
+        }} else {{
+            requestPermissions(new String[] {{ "android.permission.READ_EXTERNAL_STORAGE",
+                                               "android.permission.WRITE_EXTERNAL_STORAGE" }}, 1);
+        }}
+    }}
+
     @Override
     protected String[] getLibraries() {{
         return new String[] {{ {libraries} }};
