@@ -3,10 +3,10 @@
 // du runtime (src/main.c, compilé avec -Dmain=p2_main). C'est l'équivalent de
 // ios/main_ios.c.
 //
-// Dossier de données = Android/data/<paquet>/files (SDL_AndroidGetExternalStoragePath),
-// ou, s'il n'a pas de dossier game, le dossier public /sdcard/Portal2 (copiable avec
-// n'importe quel gestionnaire de fichiers ; permission « accès à tous les fichiers »
-// demandée par P2Activity). P2_DATA force un dossier.
+// Dossier de données = le dossier public /sdcard/Portal2 (copiable avec n'importe quel
+// gestionnaire de fichiers ; permission « accès à tous les fichiers » demandée par
+// P2Activity). Repli : Android/data/<paquet>/files (SDL_AndroidGetExternalStoragePath) s'il
+// a un dossier game et pas le dossier public. P2_DATA force un dossier.
 // avec les mêmes sous-dossiers que sur iOS : prep, linux, game (et <jeu>-userdata,
 // créé). Copiez-les avec tools/android_data.py. Fichiers optionnels du même dossier :
 //   env.txt      lignes VARIABLE=valeur (P2_RENDERER=opengl, P2_IOS_MAX_FPS=30, ...)
@@ -80,17 +80,18 @@ int main(int argc, char **argv) {
 
     const char *root = getenv("P2_DATA");
     if (!root || !*root) {
-        root = SDL_AndroidGetExternalStoragePath();
+        #define public_dir "/storage/emulated/0/Portal2"
+        const char *own = SDL_AndroidGetExternalStoragePath();
         char probe[PATH_MAX];
-        snprintf(probe, sizeof(probe), "%s/game", root ? root : "");
-        if (!root || access(probe, F_OK) != 0) {
-            // Dossier public : on attend la permission (écran des réglages ouvert par
-            // P2Activity) au plus 60 s, tant que le dossier existe mais reste illisible.
-            #define public_dir "/storage/emulated/0/Portal2"
-            for (int i = 0; i < 600 && access(public_dir, F_OK) == 0 && access(public_dir "/game", R_OK) != 0; ++i) usleep(100000);
-            if (access(public_dir "/game", R_OK) == 0) root = public_dir;
-            #undef public_dir
-        }
+        snprintf(probe, sizeof(probe), "%s/game", own ? own : "");
+        int own_has_game = own && access(probe, F_OK) == 0;
+        // On attend la permission (écran des réglages ouvert par P2Activity) au plus 60 s,
+        // tant que le dossier public existe mais reste illisible.
+        for (int i = 0; i < 600 && !own_has_game && access(public_dir "/game", R_OK) != 0; ++i) usleep(100000);
+        int use_public = access(public_dir "/game", R_OK) == 0 || !own_has_game;
+        root = use_public ? public_dir : own;
+        if (use_public) mkdir(public_dir, 0777);
+        #undef public_dir
     }
     if (!root) root = SDL_AndroidGetInternalStoragePath();
     if (!root) { __android_log_print(ANDROID_LOG_ERROR, TAG, "pas de dossier de données"); return 2; }

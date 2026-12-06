@@ -16,8 +16,8 @@
                                                     without this the app gets "Permission denied"); `data` and `prep` do it too
     python tools/android_data.py shell              adb shell in the app's data folder
 
-The data goes to /sdcard/Android/data/com.p2recomp.portal2/files, which the app reads as
-SDL_AndroidGetExternalStoragePath(): the same folders as iOS's Documents (prep, linux, game),
+The data goes to /sdcard/Portal2, the app's default (android/main_android.c; it falls back to
+Android/data/<package>/files for an old install without that folder): the same folders as iOS's Documents (prep, linux, game),
 and the same list of game folders (tools/games.py ios_data: no soundtrack, no sdk_content).
 Several devices: ADB_SERIAL=<serial from `adb devices`>. `data` resumes: files already on the
 device with the same size and date are skipped (adb push --sync).
@@ -36,7 +36,7 @@ import localconfig
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = 'com.p2recomp.portal2'
-DEVICE_DIR = f'/sdcard/Android/data/{PACKAGE}/files'
+DEVICE_DIR = '/sdcard/Portal2'   # android/main_android.c; was /sdcard/Android/data/{PACKAGE}/files
 
 
 def find_adb():

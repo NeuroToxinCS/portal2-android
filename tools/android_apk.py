@@ -70,14 +70,15 @@ import java.io.File;
 import org.libsdl.app.SDLActivity;
 
 public class P2Activity extends SDLActivity {{
-    // Game data in the public folder /sdcard/Portal2 (copied with any file manager) instead of
-    // Android/data/<package>/files: ask for the storage permission once, when the private folder
-    // has no game data. The native side (android/main_android.c) picks the folder.
+    // Game data lives in the public folder /sdcard/Portal2 (copied with any file manager or adb):
+    // ask once for the storage permission. Skipped only for an old install whose data is still in
+    // Android/data/<package>/files and has no public folder. The native side
+    // (android/main_android.c) picks the folder.
     @Override
     protected void onCreate(Bundle state) {{
         super.onCreate(state);
         File own = getExternalFilesDir(null);
-        if (own != null && new File(own, "game").isDirectory()) return;
+        if (own != null && new File(own, "game").isDirectory() && !new File("/storage/emulated/0/Portal2").exists()) return;
         if (Build.VERSION.SDK_INT >= 30) {{
             if (!Environment.isExternalStorageManager()) {{
                 try {{

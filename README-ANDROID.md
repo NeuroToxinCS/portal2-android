@@ -76,24 +76,22 @@ that phone.
 
 ## On the phone
 
-Everything is in `/sdcard/Android/data/com.p2recomp.portal2/files/`:
-`game/` (your Steam install's `bin platform update portal2 portal2_dlc1 portal2_dlc2`), `linux/`
-(the Linux depot), `prep/`, `portal2-userdata/` (written by the game), `game.log` (overwritten at each
-launch; also copied to `build/game/android/game.log` on the PC), optional `env.txt` and `launch.args`.
-Samsung's Files app cannot open that folder: use the commands below.
-
-**Public folder alternative (added 6 Dec, built but not yet tested on a device)**: if the folder above
-has no `game/`, the app uses `/sdcard/Portal2/` (`Portal2` at the top of internal storage) with the same
-layout, so any file manager or a USB cable can copy the data. On first launch without data it opens
-Android's "All files access" screen for Portal 2 (Android 11+; Android 10 shows a storage permission
-prompt); allow it, then return to the app (it waits up to 60 s) or restart it. `P2_DATA` still forces a
-folder. Code: `P2Activity` in `tools/android_apk.py` (permission), `main` in `android/main_android.c`
-(folder choice). Caveats: reads through the public folder may load levels a little slower (Android's
-storage layer); `tools/android_data.py` still targets the private folder; `env.txt` and `launch.args`
-are read from whichever folder is used. To share with another Portal 2 owner: give the APK only; they
-copy their own Steam `bin platform update portal2 portal2_dlc1 portal2_dlc2` into `Portal2/game/`, plus
-`linux/`, `prep/` and `launch.args` from a working device (the Linux depot and generated data). Never
-package the game data into an APK.
+Everything is in **`/sdcard/Portal2/`** (`Portal2` at the top of internal storage; default since 6 Dec,
+built but not yet tested on a device): `game/` (your Steam install's `bin platform update portal2
+portal2_dlc1 portal2_dlc2`), `linux/` (the Linux depot), `prep/`, `portal2-userdata/` (written by the
+game), `game.log` (overwritten at each launch; also copied to `build/game/android/game.log` on the PC),
+optional `env.txt` and `launch.args`. Any file manager, a USB cable or `tools/android_data.py` (adb) can
+copy it. On first launch the app opens Android's "All files access" screen for Portal 2 (Android 11+;
+Android 10 shows a storage prompt); allow it and go back (it waits up to 60 s) or restart the app.
+Fallback: an old install whose data is still in `/sdcard/Android/data/com.p2recomp.portal2/files/` and
+that has no `/sdcard/Portal2` keeps using the old folder. `P2_DATA` (env) forces a folder. Moving an
+existing install: `adb shell mv /sdcard/Android/data/com.p2recomp.portal2/files /sdcard/Portal2`
+(same storage, instant). Code: `P2Activity` in `tools/android_apk.py`, `main` in
+`android/main_android.c`, `DEVICE_DIR` in `tools/android_data.py`. Caveat: Android's shared-storage layer
+may make level loads a little slower than the private folder (not measured).
+To share with another Portal 2 owner: give the APK only; they copy their own Steam folders into
+`Portal2/game/`, plus `linux/`, `prep/` and `launch.args` from a working device (the Linux depot and
+generated data). Never package the game data into an APK.
 
 ## `tools/android_data.py` commands
 
