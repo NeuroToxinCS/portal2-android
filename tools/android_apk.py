@@ -46,57 +46,169 @@ MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
     <application android:label="Portal 2" android:allowBackup="false" android:hasCode="true" android:debuggable="true"
         android:extractNativeLibs="true" android:largeHeap="true" android:hardwareAccelerated="true" android:isGame="true"
         android:resizeableActivity="false" android:requestLegacyExternalStorage="true">
-        <activity android:name=".P2Activity" android:label="Portal 2" android:exported="true"
-            android:launchMode="singleInstance" android:screenOrientation="sensorLandscape"
-            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
+        <!-- ImportActivity (the launcher) moves files copied into /sdcard/Portal2 with a progress
+             screen, then starts the game (P2Activity) -->
+        <activity android:name=".ImportActivity" android:label="Portal 2" android:exported="true"
+            android:screenOrientation="sensorLandscape" android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <activity android:name=".P2Activity" android:label="Portal 2" android:exported="true"
+            android:launchMode="singleInstance" android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
         </activity>
     </application>
 </manifest>
 '''
 ACTIVITY = '''package {package};
 
-import android.content.Intent;
-import android.net.Uri;
-import android.os.Build;
-import android.os.Bundle;
-import android.os.Environment;
-import android.provider.Settings;
-import java.io.File;
 import org.libsdl.app.SDLActivity;
 
 public class P2Activity extends SDLActivity {{
-    // Files copied into the public folder /sdcard/Portal2 (any file manager, USB cable) are moved
-    // into Android/data/<package>/files at launch (android/main_android.c): ask for the storage
-    // permission only when that folder exists.
-    @Override
-    protected void onCreate(Bundle state) {{
-        super.onCreate(state);
-        if (!new File("/storage/emulated/0/Portal2").exists()) return;
-        if (Build.VERSION.SDK_INT >= 30) {{
-            if (!Environment.isExternalStorageManager()) {{
-                try {{
-                    startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                             Uri.parse("package:" + getPackageName())));
-                }} catch (Exception e) {{
-                    startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
-                }}
-            }}
-        }} else {{
-            requestPermissions(new String[] {{ "android.permission.READ_EXTERNAL_STORAGE",
-                                               "android.permission.WRITE_EXTERNAL_STORAGE" }}, 1);
-        }}
-    }}
-
     @Override
     protected String[] getLibraries() {{
         return new String[] {{ {libraries} }};
     }}
 }}
+'''
+
+# Launcher: moves what was copied into /sdcard/Portal2 (file manager, USB cable) into the app's own
+# Android/data/<package>/files, with a progress screen, then starts the game. The game cannot run
+# from /sdcard/Portal2 itself: through MediaProvider's FUSE layer vaudio_miles crashes (SIGBUS).
+# android/main_android.c keeps the same move as a fallback (P2Activity started directly).
+IMPORT_ACTIVITY = r'''package @PACKAGE@;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+
+public class ImportActivity extends Activity {
+    static final File SOURCE = new File("/storage/emulated/0/Portal2");
+    TextView text; ProgressBar bar; boolean asked, running;
+    long total, done; int files, failed;
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        LinearLayout layout = new LinearLayout(this);
+        layout.setOrientation(LinearLayout.VERTICAL); layout.setGravity(Gravity.CENTER);
+        layout.setBackgroundColor(Color.BLACK); layout.setPadding(120, 0, 120, 0);
+        text = new TextView(this); text.setTextColor(Color.WHITE); text.setTextSize(20); text.setGravity(Gravity.CENTER);
+        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); bar.setMax(1000);
+        layout.addView(text); layout.addView(bar);
+        setContentView(layout);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (running) return;
+        if (!hasFiles(SOURCE)) { startGame(); return; }
+        if (!allowed()) {
+            if (asked) { text.setText("Portal 2 needs \"All files access\" to import the files in Portal2.\nAllow it, then come back; or move the folder away to skip."); return; }
+            asked = true; askPermission(); return;
+        }
+        running = true;
+        text.setText("Preparing import...");
+        new Thread(this::importAll).start();
+    }
+
+    boolean allowed() {
+        if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+        return checkSelfPermission("android.permission.WRITE_EXTERNAL_STORAGE") == 0;
+    }
+    void askPermission() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try { startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))); }
+            catch (Exception e) { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); }
+        } else {
+            requestPermissions(new String[] { "android.permission.READ_EXTERNAL_STORAGE", "android.permission.WRITE_EXTERNAL_STORAGE" }, 1);
+        }
+    }
+    @Override
+    public void onRequestPermissionsResult(int code, String[] names, int[] results) { onResume(); }
+
+    static boolean hasFiles(File dir) {
+        File[] list = dir.listFiles();
+        if (list == null) return false;
+        for (File f : list) if (f.isFile() || (f.isDirectory() && hasFiles(f))) return true;
+        return false;
+    }
+    void measure(File dir) {
+        File[] list = dir.listFiles();
+        if (list != null) for (File f : list) { if (f.isDirectory()) measure(f); else total += f.length(); }
+    }
+    void importAll() {
+        measure(SOURCE);
+        File target = getExternalFilesDir(null);
+        long started = System.currentTimeMillis();
+        if (target != null) move(SOURCE, target);
+        long seconds = (System.currentTimeMillis() - started) / 1000;
+        android.util.Log.i("p2", "import: " + files + " files, " + (done >> 20) + " MB, " + failed + " failed, " + seconds + " s");
+        runOnUiThread(() -> {
+            if (failed > 0) {
+                text.setText(failed + " file(s) could not be moved; they stay in Portal2 and are retried at the next launch.\nStarting the game...");
+                text.postDelayed(this::startGame, 4000);
+            } else startGame();
+        });
+    }
+    void move(File from, File to) {
+        to.mkdirs();
+        File[] list = from.listFiles();
+        if (list == null) return;
+        byte[] buffer = new byte[1 << 20];
+        for (File f : list) {
+            File dest = new File(to, f.getName());
+            if (f.isDirectory()) { move(f, dest); f.delete(); continue; }
+            long size = f.length();
+            boolean ok = f.renameTo(dest);
+            if (!ok) {
+                File part = new File(to, f.getName() + ".p2part");
+                long before = done;
+                try (FileInputStream in = new FileInputStream(f); FileOutputStream out = new FileOutputStream(part)) {
+                    for (int got; (got = in.read(buffer)) > 0;) { out.write(buffer, 0, got); done += got; show(f); }
+                    out.getFD().sync();
+                    ok = true;
+                } catch (Exception e) { android.util.Log.e("p2", "import: " + f + ": " + e); }
+                done = before;
+                ok = ok && (!dest.exists() || dest.delete()) && part.renameTo(dest);
+                if (ok) f.delete(); else part.delete();
+            }
+            if (ok) { files++; done += size; } else failed++;
+            show(f);
+        }
+    }
+    long shown;
+    void show(File current) {
+        long now = System.currentTimeMillis();
+        if (now - shown < 200) return;
+        shown = now;
+        final String line = String.format("Importing game files from Portal2: %.1f / %.1f GB\n%s",
+            done / 1e9, total / 1e9, current.getName());
+        final int value = total > 0 ? (int) (done * 1000 / total) : 0;
+        runOnUiThread(() -> { text.setText(line); bar.setProgress(value); });
+    }
+    void startGame() {
+        startActivity(new Intent(this, P2Activity.class));
+        finish();
+    }
+}
 '''
 
 
@@ -179,6 +291,8 @@ def main():
     libraries = [name[3:-3] for name in ('libhidapi.so', 'libSDL2.so', 'libmain.so') if (lib_dir / name).exists()]
     (work / 'src' / PACKAGE.replace('.', '/') / 'P2Activity.java').write_text(
         ACTIVITY.format(package=PACKAGE, libraries=', '.join(f'"{l}"' for l in libraries)), encoding='utf-8')
+    (work / 'src' / PACKAGE.replace('.', '/') / 'ImportActivity.java').write_text(
+        IMPORT_ACTIVITY.replace('@PACKAGE@', PACKAGE), encoding='utf-8')
 
     # 1. manifest + assets (launch.args) -> base.apk
     base = work / 'base.apk'
