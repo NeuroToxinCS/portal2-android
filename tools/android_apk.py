@@ -38,8 +38,8 @@ MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
     <uses-feature android:name="android.hardware.gamepad" android:required="false" />
     <uses-permission android:name="android.permission.INTERNET" />   <!-- no INTERNET: socket() fails with EPERM, the engine exits (status 100) -->
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- Optional public data folder /sdcard/Portal2 (android/main_android.c): "all files access" on
-         Android 11+, the legacy storage permissions on Android 10 -->
+    <!-- Import folder /sdcard/Portal2 (android/main_android.c): "all files access" on Android 11+,
+         the legacy storage permissions on Android 10 -->
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
@@ -70,15 +70,13 @@ import java.io.File;
 import org.libsdl.app.SDLActivity;
 
 public class P2Activity extends SDLActivity {{
-    // Game data lives in the public folder /sdcard/Portal2 (copied with any file manager or adb):
-    // ask once for the storage permission. Skipped only for an old install whose data is still in
-    // Android/data/<package>/files and has no public folder. The native side
-    // (android/main_android.c) picks the folder.
+    // Files copied into the public folder /sdcard/Portal2 (any file manager, USB cable) are moved
+    // into Android/data/<package>/files at launch (android/main_android.c): ask for the storage
+    // permission only when that folder exists.
     @Override
     protected void onCreate(Bundle state) {{
         super.onCreate(state);
-        File own = getExternalFilesDir(null);
-        if (own != null && new File(own, "game").isDirectory() && !new File("/storage/emulated/0/Portal2").exists()) return;
+        if (!new File("/storage/emulated/0/Portal2").exists()) return;
         if (Build.VERSION.SDK_INT >= 30) {{
             if (!Environment.isExternalStorageManager()) {{
                 try {{

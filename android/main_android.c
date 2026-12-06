@@ -3,10 +3,9 @@
 // du runtime (src/main.c, compilé avec -Dmain=p2_main). C'est l'équivalent de
 // ios/main_ios.c.
 //
-// Dossier de données = le dossier public /sdcard/Portal2 (copiable avec n'importe quel
-// gestionnaire de fichiers ; permission « accès à tous les fichiers » demandée par
-// P2Activity). Repli : Android/data/<paquet>/files (SDL_AndroidGetExternalStoragePath) s'il
-// a un dossier game et pas le dossier public. P2_DATA force un dossier.
+// Dossier de données = Android/data/<paquet>/files (SDL_AndroidGetExternalStoragePath) ;
+// ce qui est copié dans /sdcard/Portal2 y est déplacé au lancement (import_tree, plus bas).
+// P2_DATA force un dossier.
 // avec les mêmes sous-dossiers que sur iOS : prep, linux, game (et <jeu>-userdata,
 // créé). Copiez-les avec tools/android_data.py. Fichiers optionnels du même dossier :
 //   env.txt      lignes VARIABLE=valeur (P2_RENDERER=opengl, P2_IOS_MAX_FPS=30, ...)
@@ -15,7 +14,10 @@
 #include <SDL_main.h>
 #include <SDL.h>
 #include <android/log.h>
+#include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -73,6 +75,53 @@ static char *read_file_note(const char *path, char *note, size_t size) {
     return text;
 }
 
+// Import : le jeu lit ses données dans Android/data/<paquet>/files (accès direct, sans le
+// FUSE de MediaProvider : depuis /sdcard/Portal2 directement, vaudio_miles finit en SIGBUS).
+// Les fichiers copiés dans /sdcard/Portal2 (gestionnaire de fichiers, câble USB) y sont donc
+// déplacés à chaque lancement : renommage, ou copie puis suppression (autre système de
+// fichiers). Un fichier déjà présent est remplacé. Un fichier copié à moitié (.p2part) est
+// repris au lancement suivant.
+#define IMPORT_DIR "/storage/emulated/0/Portal2"
+static long long imported_files, imported_bytes;
+static int move_file(const char *from, const char *to) {
+    if (!rename(from, to)) return 0;
+    int in = open(from, O_RDONLY);
+    if (in < 0) return -1;
+    char part[PATH_MAX];
+    snprintf(part, sizeof(part), "%s.p2part", to);
+    int out = open(part, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (out < 0) { close(in); return -1; }
+    static char buffer[1 << 20];
+    ssize_t got; int failed = 0;
+    while ((got = read(in, buffer, sizeof(buffer))) > 0)
+        if (write(out, buffer, (size_t)got) != got) { failed = 1; break; }
+    if (got < 0) failed = 1;
+    struct stat st; if (!failed && !fstat(in, &st)) imported_bytes += st.st_size;
+    close(in);
+    if (close(out) || failed || rename(part, to)) { unlink(part); return -1; }
+    unlink(from);
+    return 0;
+}
+static void import_tree(const char *from, const char *to) {
+    DIR *dir = opendir(from);
+    if (!dir) return;
+    mkdir(to, 0777);
+    struct dirent *e;
+    while ((e = readdir(dir))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char a[PATH_MAX], b[PATH_MAX];
+        snprintf(a, sizeof(a), "%s/%s", from, e->d_name);
+        snprintf(b, sizeof(b), "%s/%s", to, e->d_name);
+        struct stat st;
+        if (stat(a, &st)) continue;
+        if (S_ISDIR(st.st_mode)) { import_tree(a, b); rmdir(a); continue; }
+        if (!S_ISREG(st.st_mode)) continue;
+        if (move_file(a, b)) __android_log_print(ANDROID_LOG_ERROR, TAG, "import : échec %s (%s)", a, strerror(errno));
+        else if (++imported_files % 100 == 0) __android_log_print(ANDROID_LOG_INFO, TAG, "import : %lld fichiers, %lld Mo", imported_files, imported_bytes >> 20);
+    }
+    closedir(dir);
+}
+
 int main(int argc, char **argv) {
     rt_android_main_thread = pthread_self();   // « thread du jeu » pour pthread_main_np (compat.h)
     Dl_info info;
@@ -80,18 +129,11 @@ int main(int argc, char **argv) {
 
     const char *root = getenv("P2_DATA");
     if (!root || !*root) {
-        #define public_dir "/storage/emulated/0/Portal2"
-        const char *own = SDL_AndroidGetExternalStoragePath();
-        char probe[PATH_MAX];
-        snprintf(probe, sizeof(probe), "%s/game", own ? own : "");
-        int own_has_game = own && access(probe, F_OK) == 0;
-        // On attend la permission (écran des réglages ouvert par P2Activity) au plus 60 s,
-        // tant que le dossier public existe mais reste illisible.
-        for (int i = 0; i < 600 && !own_has_game && access(public_dir "/game", R_OK) != 0; ++i) usleep(100000);
-        int use_public = access(public_dir "/game", R_OK) == 0 || !own_has_game;
-        root = use_public ? public_dir : own;
-        if (use_public) mkdir(public_dir, 0777);
-        #undef public_dir
+        root = SDL_AndroidGetExternalStoragePath();
+        // Dossier d'import : on attend la permission (écran ouvert par P2Activity) au plus
+        // 60 s tant que /sdcard/Portal2 existe mais reste illisible, puis on déplace son contenu.
+        for (int i = 0; i < 600 && access(IMPORT_DIR, F_OK) == 0 && access(IMPORT_DIR, R_OK | X_OK) != 0; ++i) usleep(100000);
+        if (root && access(IMPORT_DIR, R_OK | X_OK) == 0) import_tree(IMPORT_DIR, root);
     }
     if (!root) root = SDL_AndroidGetInternalStoragePath();
     if (!root) { __android_log_print(ANDROID_LOG_ERROR, TAG, "pas de dossier de données"); return 2; }
