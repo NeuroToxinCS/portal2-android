@@ -1,0 +1,235 @@
+diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
+index bbfaee0..84077d4 100644
+--- a/src/d3d9/d3d9.sym
++++ b/src/d3d9/d3d9.sym
+@@ -20,6 +20,8 @@
+     Direct3D9ForceHybridEnumeration;
+     Direct3DCreate9On12;
+     Direct3DCreate9On12Ex;
++    dxvk_android_set_vk_loader;
++    dxvk_android_set_modes;
+ 
+   local:
+     *;
+diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
+index 67577c5..6ee3123 100644
+--- a/src/d3d9/d3d9_device.cpp
++++ b/src/d3d9/d3d9_device.cpp
+@@ -52,7 +52,11 @@ namespace dxvk {
+     , m_shaderModules      ( new D3D9ShaderModuleSet )
+     , m_stagingBuffer      ( dxvkDevice, StagingBufferSize )
+     , m_stagingBufferFence ( new sync::Fence() )
++#ifdef __ANDROID__
++    , m_multithread        ( true )   // source-recomp: the bridge releases its lock around Present
++#else
+     , m_multithread        ( BehaviorFlags & D3DCREATE_MULTITHREADED )
++#endif
+     , m_isSWVP             ( (BehaviorFlags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) != 0 )
+     , m_csThread           ( dxvkDevice, dxvkDevice->createContext() )
+     , m_csChunk            ( AllocCsChunk() )
+diff --git a/src/vulkan/vulkan_loader.cpp b/src/vulkan/vulkan_loader.cpp
+index a9d8ffb..61ed1de 100644
+--- a/src/vulkan/vulkan_loader.cpp
++++ b/src/vulkan/vulkan_loader.cpp
+@@ -7,9 +7,19 @@
+ #include "../util/util_string.h"
+ #include "../util/util_win32_compat.h"
+ 
++// source-recomp Android: the runtime picks the Vulkan driver (system or a
++// custom one loaded through libadrenotools) and hands its entry point here.
++static PFN_vkGetInstanceProcAddr g_androidLoaderProc = nullptr;
++extern "C" __attribute__((visibility("default")))
++void dxvk_android_set_vk_loader(PFN_vkGetInstanceProcAddr proc) { g_androidLoaderProc = proc; }
++
+ namespace dxvk::vk {
+ 
+   static std::pair<HMODULE, PFN_vkGetInstanceProcAddr> loadVulkanLibrary() {
++    if (g_androidLoaderProc) {
++      Logger::info("Vulkan: using the loader set by dxvk_android_set_vk_loader");
++      return std::make_pair(HMODULE(nullptr), g_androidLoaderProc);
++    }
+     static const std::array dllNames = {
+ #ifdef _WIN32
+       "winevulkan.dll",
+diff --git a/src/wsi/sdl2/wsi_monitor_sdl2.cpp b/src/wsi/sdl2/wsi_monitor_sdl2.cpp
+index d021346..9db1e47 100644
+--- a/src/wsi/sdl2/wsi_monitor_sdl2.cpp
++++ b/src/wsi/sdl2/wsi_monitor_sdl2.cpp
+@@ -92,6 +92,21 @@ namespace dxvk::wsi {
+   }
+ 
+ 
++#ifdef __ANDROID__
++  // source-recomp Android: the display modes the game sees through the
++  // runtime's SDL bridge (landscape, in game pixels), set by
++  // dxvk_android_set_modes; SDL's own list is used while it is empty.
++  static WsiMode g_androidModes[64];
++  static uint32_t g_androidModeCount = 0;
++
++  static bool androidMode(uint32_t index, WsiMode* pMode) {
++    if (index >= g_androidModeCount)
++      return false;
++    *pMode = g_androidModes[index];
++    return true;
++  }
++#endif
++
+   bool Sdl2WsiDriver::getDisplayMode(
+           HMONITOR         hMonitor,
+           uint32_t         ModeNumber,
+@@ -100,6 +115,10 @@ namespace dxvk::wsi {
+ 
+     if (!isDisplayValid(displayId))
+       return false;
++#ifdef __ANDROID__
++    if (g_androidModeCount)
++      return androidMode(ModeNumber, pMode);
++#endif
+ 
+     SDL_DisplayMode mode = { };
+     if (SDL_GetDisplayMode(displayId, ModeNumber, &mode) != 0)
+@@ -119,6 +138,10 @@ namespace dxvk::wsi {
+     if (!isDisplayValid(displayId))
+       return false;
+ 
++#ifdef __ANDROID__
++    if (g_androidModeCount)
++      return androidMode(0, pMode);
++#endif
+     SDL_DisplayMode mode = { };
+     if (SDL_GetCurrentDisplayMode(displayId, &mode) != 0) {
+       Logger::err(str::format("SDL_GetCurrentDisplayMode: ", SDL_GetError()));
+@@ -139,6 +162,10 @@ namespace dxvk::wsi {
+     if (!isDisplayValid(displayId))
+       return false;
+ 
++#ifdef __ANDROID__
++    if (g_androidModeCount)
++      return androidMode(0, pMode);
++#endif
+     SDL_DisplayMode mode = { };
+     if (SDL_GetDesktopDisplayMode(displayId, &mode) != 0) {
+       Logger::err(str::format("SDL_GetCurrentDisplayMode: ", SDL_GetError()));
+@@ -157,4 +184,20 @@ namespace dxvk::wsi {
+ 
+ }
+ 
++#ifdef __ANDROID__
++extern "C" __attribute__((visibility("default")))
++void dxvk_android_set_modes(const uint32_t* modes, uint32_t count) {
++  using namespace dxvk::wsi;
++  g_androidModeCount = 0;
++  for (uint32_t i = 0; i < count && i < 64; i++) {
++    WsiMode& m = g_androidModes[g_androidModeCount++];
++    m.width = modes[3 * i];
++    m.height = modes[3 * i + 1];
++    m.refreshRate = { modes[3 * i + 2] ? modes[3 * i + 2] : 60, 1 };
++    m.bitsPerPixel = 32;
++    m.interlaced = false;
++  }
++}
++#endif
++
+ #endif
+diff --git a/src/wsi/sdl2/wsi_platform_sdl2.cpp b/src/wsi/sdl2/wsi_platform_sdl2.cpp
+index 203cb6d..b0bf434 100644
+--- a/src/wsi/sdl2/wsi_platform_sdl2.cpp
++++ b/src/wsi/sdl2/wsi_platform_sdl2.cpp
+@@ -15,6 +15,8 @@ namespace dxvk::wsi {
+         "SDL2.dll"
+ #elif defined(__APPLE__)
+         "libSDL2-2.0.0.dylib"
++#elif defined(__ANDROID__)
++        "libSDL2.so"
+ #else
+         "libSDL2-2.0.so.0"
+ #endif
+@@ -37,6 +39,12 @@ namespace dxvk::wsi {
+   }
+ 
+   std::vector<const char *> Sdl2WsiDriver::getInstanceExtensions() {
++#ifdef __ANDROID__
++    // source-recomp Android: the Vulkan driver may be a custom one (Turnip via
++    // libadrenotools), not the loader SDL would open; the surface is created
++    // from the ANativeWindow in createSurface, so only these are needed.
++    return { "VK_KHR_surface", "VK_KHR_android_surface" };
++#endif
+     SDL_Vulkan_LoadLibrary(nullptr);
+ 
+     uint32_t extensionCount = 0;
+diff --git a/src/wsi/sdl2/wsi_platform_sdl2.h b/src/wsi/sdl2/wsi_platform_sdl2.h
+index 49bcd78..be0c787 100644
+--- a/src/wsi/sdl2/wsi_platform_sdl2.h
++++ b/src/wsi/sdl2/wsi_platform_sdl2.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include <SDL.h>
++#include <SDL_syswm.h>
+ 
+ #include "../wsi_platform.h"
+ 
+diff --git a/src/wsi/sdl2/wsi_platform_sdl2_funcs.h b/src/wsi/sdl2/wsi_platform_sdl2_funcs.h
+index 4396a6b..0161942 100644
+--- a/src/wsi/sdl2/wsi_platform_sdl2_funcs.h
++++ b/src/wsi/sdl2/wsi_platform_sdl2_funcs.h
+@@ -14,4 +14,5 @@ SDL_PROC(void, SDL_SetWindowSize, (SDL_Window*, int, int))
+ SDL_PROC(SDL_bool, SDL_Vulkan_CreateSurface, (SDL_Window*, VkInstance, VkSurfaceKHR*))
+ SDL_PROC(SDL_bool, SDL_Vulkan_GetInstanceExtensions, (SDL_Window*, unsigned int*, const char**))
+ SDL_PROC(int, SDL_Vulkan_LoadLibrary, (const char*))
++SDL_PROC(SDL_bool, SDL_GetWindowWMInfo, (SDL_Window*, SDL_SysWMinfo*))
+ #undef SDL_PROC
+diff --git a/src/wsi/sdl2/wsi_window_sdl2.cpp b/src/wsi/sdl2/wsi_window_sdl2.cpp
+index 85413da..0d146bf 100644
+--- a/src/wsi/sdl2/wsi_window_sdl2.cpp
++++ b/src/wsi/sdl2/wsi_window_sdl2.cpp
+@@ -10,6 +10,10 @@
+ 
+ #include <windows.h>
+ #include <SDL_vulkan.h>
++#ifdef __ANDROID__
++#include <android/native_window.h>
++#include <vulkan/vulkan_android.h>
++#endif
+ 
+ namespace dxvk::wsi {
+ 
+@@ -21,6 +25,17 @@ namespace dxvk::wsi {
+ 
+     int32_t w, h;
+     SDL_GetWindowSize(window, &w, &h);
++#ifdef __ANDROID__
++    // The surface always covers the screen on Android whatever size SDL
++    // reports for the window: present into all of it.
++    SDL_SysWMinfo info;
++    SDL_VERSION(&info.version);
++    if (SDL_GetWindowWMInfo(window, &info) && info.info.android.window) {
++      int32_t nw = ANativeWindow_getWidth(info.info.android.window);
++      int32_t nh = ANativeWindow_getHeight(info.info.android.window);
++      if (nw > 0 && nh > 0) { w = nw; h = nh; }
++    }
++#endif
+ 
+     if (pWidth)
+       *pWidth = uint32_t(w);
+@@ -175,6 +190,20 @@ namespace dxvk::wsi {
+           VkInstance                instance,
+           VkSurfaceKHR*             pSurface) {
+     SDL_Window* window = fromHwnd(hWindow);
++#ifdef __ANDROID__
++    // Use the instance's own vkCreateAndroidSurfaceKHR (custom driver), not SDL's loader.
++    SDL_SysWMinfo info;
++    SDL_VERSION(&info.version);
++    if (!SDL_GetWindowWMInfo(window, &info) || !info.info.android.window)
++      return VK_ERROR_INITIALIZATION_FAILED;
++    auto create = reinterpret_cast<PFN_vkCreateAndroidSurfaceKHR>(
++      pfnVkGetInstanceProcAddr(instance, "vkCreateAndroidSurfaceKHR"));
++    if (!create)
++      return VK_ERROR_EXTENSION_NOT_PRESENT;
++    VkAndroidSurfaceCreateInfoKHR ci = { VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR };
++    ci.window = info.info.android.window;
++    return create(instance, &ci, nullptr, pSurface);
++#endif
+ 
+     return SDL_Vulkan_CreateSurface(window, instance, pSurface)
+          ? VK_SUCCESS

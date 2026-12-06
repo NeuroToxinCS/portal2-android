@@ -9,12 +9,14 @@ Galaxy S24 Ultra.
 
 | | |
 |---|---|
-| Builds | **Yes.** NDK 30, API 29 (native ELF TLS; was 28), arm64-v8a. `libmain.so` ~285 MB stripped, APK ~291 MB. |
+| Builds | **Yes.** NDK 30, API 29 (native ELF TLS; was 28), arm64-v8a. `libmain.so` ~285 MB stripped, APK ~306 MB with DXVK + Turnip. |
 | Installs and starts | **Yes**, on the Galaxy Tab S8 Ultra (Android 16). Not yet tried on the S24 Ultra. |
 | Gets to | **the main menu and in-game** (reported by the person running it on the Tab S8 Ultra; not seen by the author), with the MP3 voices working once the Miles plugins are on the phone. |
 | Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17), buffer-upload stalls (18). |
-| Open bug | **lighting** (19): GLaDOS eye black, breaker-room switch changes nothing, some surfaces dark, white specks under GLaDOS. |
-| Not done | touch controls, lower render resolution, Vulkan/Turnip, pause/resume. |
+| Renderer | **Direct3D 9 through DXVK on Vulkan (Turnip), default** since 6 Dec; OpenGL ES (togl -> gl4es) as fallback. See "Vulkan renderer". |
+| Lighting bug (19) | **Gone with DXVK** (GLaDOS eye, dark walls; reported by the person testing, 6 Dec). Still present on the OpenGL fallback. |
+| Performance | DXVK at native 2960x1848: about the same as OpenGL, 30-40 FPS in most levels, 15-17 in the GLaDOS wake-up scene (GPU-bound, see "Vulkan renderer"). |
+| Not done | touch controls, upscaling (GSR/FSR 1) and AA plan, OpenGL fallback re-test, pause/resume. |
 
 Everything marked "believed" below was reasoned from the source or the logs and not confirmed.
 
@@ -193,7 +195,7 @@ its console to `portal2-userdata/portal2/console.log`).
     `P2_GL_STREAM_UNSYNC=0` disables the unsynchronized path (not yet tried for bug 19).
     Then API 28 -> 29 (commit e353c0b): emulated TLS (`__emutls_get_address`) was hot in profiles.
 
-19. **OPEN — lighting bug** (6 Dec). Symptoms: GLaDOS's yellow eye is black; Wheatley's breaker-room switch
+19. **Lighting bug: gone with the DXVK renderer (6 Dec, reported by the tester); still open on the OpenGL fallback** (6 Dec). Symptoms: GLaDOS's yellow eye is black; Wheatley's breaker-room switch
     (sp_a1_wakeup) changes nothing on screen; some textures dark; white particles/splashes under GLaDOS
     as she drags on the floor. Believed to be one cause. Ruled out (each tested on the device, no change):
     `cpu_level` 2, `mat_hdr_level` 1/0, `P2_IOS_BGRA=0`, `P2_IOS_SRGB=0` (only darker),
@@ -256,6 +258,80 @@ its console to `portal2-userdata/portal2/console.log`).
     the camera cutout. Tested: Home at the main menu, reopen -> menu redrawn, full 2960x1848.
     Not yet tested: resume in a level.
 
+## Vulkan renderer (DXVK + Turnip, default since 6 Dec 2026)
+
+The game's Vulkan renderer `shaderapivk.so` (selected by `-vulkan`) talks Direct3D 9 to the upstream
+bridge (`docs/d3d9-bridge.md`). On Apple the native library behind it is libd3d9metal; on Android it is
+DXVK's `libdxvk_d3d9.so` (DXVK v3.2, built with the NDK, patched), loaded by
+`runtime/android/dxvk_android.c`, which provides the bridge's `d3d9metal_*` entry points (`RT_DXVK`,
+`RT_D3D9METAL_STATIC`).
+
+**At launch** (game.log lines `vulkan:` / `dxvk:` / `renderer:`):
+1. Vulkan driver from `P2_VK_DRIVER` (env.txt): unset/`default`/`turnip` = the Turnip bundled in the
+   APK (`libvulkan_freedreno.so`); `system` = the phone's driver; any other name = `drivers/<name>.zip` in
+   the data folder, an adrenotools driver package (`meta.json` + the .so; drop it into
+   `/sdcard/Portal2/drivers/`, it is moved in at launch, then unpacked once to internal storage, since
+   dlopen refuses shared storage). Custom drivers load through libadrenotools (hooks in the APK).
+2. The driver must expose a Vulkan 1.3 GPU (DXVK 3.2). A custom driver that fails falls back to the
+   system driver; if that also fails (the stock Adreno 730 driver is **Vulkan 1.1**), the game stays on
+   **OpenGL ES** and does not get `-vulkan`. `P2_RENDERER=opengl` forces OpenGL.
+3. DXVK gets the driver entry point (`dxvk_android_set_vk_loader`), the game's landscape display
+   modes plus 3/4, 2/3, 1/2 of the screen (`dxvk_android_set_modes`; Options > Video), and
+   `DXVK_CONFIG` with `d3d9.customVendorId = 10de` (NVIDIA, as on Metal; your own `DXVK_CONFIG` is
+   appended). DXVK writes its shader cache to `<data>/.cache/dxvk`.
+
+**How it fits the bridge**
+* Lock pointers: DXVK returns pointers into its Vulkan mappings, outside guest memory. Manual
+  Lock/Unlock thunks (`runtime/d3d9_lock.c`, `!manual` in `tools/gen_d3d9.py`) mirror each lock in a
+  guest staging block (copied in unless `D3DLOCK_DISCARD`, written back before Unlock unless
+  `D3DLOCK_READONLY`; freed blocks cached up to 64 MiB). `P2_D3D9_LOCK_LOG=1` prints counts.
+  libd3d9metal pointers are already guest memory and pass through.
+* Window: on Android a `-vulkan` window keeps `SDL_WINDOW_VULKAN` (`runtime/sdl_video.c`). Without a
+  graphics flag SDL adds `SDL_WINDOW_OPENGL` itself and puts an EGL surface on the ANativeWindow;
+  `vkCreateAndroidSurfaceKHR` then fails with `VK_ERROR_NATIVE_WINDOW_IN_USE_KHR` (black screen, audio
+  playing). DXVK creates the surface from the ANativeWindow with the chosen driver and presents into
+  its full size (SDL reports 640x480 for the window on Android).
+* The bridge releases the guest gate around Present (DXVK waits there for the frame-latency fence and
+  vsync); DXVK's device lock is forced on (`D3DCREATE_MULTITHREADED`). Most levels went 15-17 -> 30-40 FPS.
+
+**Building it** (DXVK and friends live outside the repo, in `..\third_party`, see its README.md):
+1. DXVK v3.2 source (github.com/doitsujin/dxvk, with submodules), `git apply`
+   `android/dxvk/dxvk-android.patch`. Meson (`pip install --user meson`), ninja. No glslangValidator
+   needed: `android/dxvk/glslang_wrap.py` stands in with the NDK's glslc (no `-O`: glslc's optimizer
+   segfaults on `dxvk_mipgen.comp`). Cross file: `android/dxvk/android-arm64.ini.in` with `<NDK>`,
+   `<DEPS>`, `<THIS_DIR>` filled in. Then
+   `meson setup build/dxvk dxvk --cross-file android-arm64.ini --buildtype=release -Denable_d3d8=false -Denable_d3d10=false -Denable_d3d11=false -Denable_dxgi=false -Dnative_sdl2=disabled -Dnative_sdl3=disabled -Dnative_glfw=disabled -Dnative_xcb=disabled -Dnative_wayland=disabled`
+   and `ninja -C build/dxvk` (native options are off only to skip pkg-config; SDL2 WSI comes from the
+   cross file's `-DDXVK_WSI_SDL2`).
+2. libadrenotools (github.com/bylaws/libadrenotools, with submodules): CMake with the NDK toolchain,
+   API 29, arm64-v8a.
+3. A Turnip adrenotools package; in use: **Turnip v27.0.0-R3** (Mesa c5ef4bdf, Vulkan 1.4.368), release
+   v40 of github.com/StevenMXZ/Adreno-Tools-Drivers.
+4. Bundle folder `..\third_party\android-dxvk`: `include/vulkan`, `include/vk_video`,
+   `include/adrenotools`; `lib/libadrenotools.a`, `lib/liblinkernsbypass.a`, `lib/libdxvk_d3d9.so`
+   (stripped), the four hook libraries (`libmain_hook.so`, `libhook_impl.so`, `libfile_redirect_hook.so`,
+   `libgsl_alloc_hook.so`) and optionally `lib/libvulkan_freedreno.so`. `tools/build_android.py` uses it
+   when present (`--dxvk DIR` to point elsewhere); without it the build is OpenGL-only as before.
+
+**Measured on the Tab S8 Ultra** (6 Dec)
+* Stock driver: Adreno 730, Vulkan 1.1.128, `textureCompressionBC` = 1 (the "stock lacks BC" note was
+  wrong for this device). Turnip R3: Vulkan 1.4.368, BC/ETC2/ASTC, geometry shaders.
+* GLaDOS wake-up scene at native resolution: GPU busy 99% (`/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage`),
+  main game thread ~50% of a core, DXVK threads 3-7%: **GPU-bound**. The GPU runs hot (79-80 C) and is
+  thermally capped: 818 MHz top, cap seen at 492-734 MHz.
+* Not tested yet: the lower resolutions in Options > Video, the OpenGL fallback with this build,
+  custom driver zips, Half-Life 2.
+
+**Next (agreed directions, not started)**
+1. Cheap measurements in the wake-up scene: Turnip `TU_DEBUG=gmem` vs `sysmem` (tile memory matters on
+   Adreno; Source switches render targets often), `P2_D3D9_VENDOR_ID=5143` (Qualcomm instead of NVIDIA
+   paths), `r_portal_stencil_depth 1`, MSAA off/2x/4x.
+2. Upscaling in DXVK's Android present step: Snapdragon GSR 1 (single pass, Adreno-tuned, BSD-3) as
+   default, FSR 1 (EASU+RCAS, MIT) as option; `P2_UPSCALER`, render scale. Temporal upscalers (FSR 2/3,
+   GSR 2) and frame generation need motion vectors Source does not produce: out of scope for now.
+3. AA: keep MSAA if it is cheap under Turnip GMEM; otherwise CMAA 2 or SMAA 1x before the upscaler.
+4. Later: a BC (DXT) decoder only for drivers without BC (not needed on this tablet).
+
 ## Your devices
 
 Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1, Adreno 730, Android 16): tested. Galaxy S24 Ultra (8 Gen 3,
@@ -298,10 +374,8 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
 
 * **No touch controls** (the iOS ones are UIKit): SDL turns touches into mouse clicks; use a gamepad or
   keyboard and mouse.
-* **Resolution = native screen** (2960x1848 on the tablet): heavy; a lower size needs a fixed-size
-  surface, not written.
+* **Resolution**: OpenGL renders at the native screen size (2960x1848 on the tablet). With DXVK,
+  Options > Video also offers 3/4, 2/3 and 1/2 of the screen (scaled up at present, no upscaler yet;
+  untested).
 * **Steam** is the project's offline iOS stub: no achievements, cloud or multiplayer.
-* **Vulkan/Turnip is not included.** It needs a Vulkan Direct3D 9 renderer behind `runtime/d3d9_bridge.h`
-  (the contract the Metal one implements); DXVK's D3D9 front end is the candidate. Get the OpenGL build
-  playing first.
 * Sound, pause/resume, audio device changes: untested.

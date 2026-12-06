@@ -239,8 +239,23 @@ int d3d9metal_init(const D3D9MetalHost *host) {
     // lacks the landscape screen size, and the game then falls back to 640x480.
     void (*set_modes)(const uint32_t *, uint32_t) = (void (*)(const uint32_t *, uint32_t))dlsym(lib, "dxvk_android_set_modes");
     if (set_modes && host->size > offsetof(D3D9MetalHost, mode_count) && host->modes && host->mode_count) {
-        set_modes(&host->modes[0].width, host->mode_count);
-        fprintf(stderr, "dxvk: %u display modes, first %ux%u\n", host->mode_count, host->modes[0].width, host->modes[0].height);
+        // Plus lower resolutions at the screen's aspect (3/4, 2/3, 1/2), for
+        // Options > Video: DXVK scales the back buffer to the full surface.
+        enum { MAX_MODES = 64 };
+        uint32_t list[MAX_MODES][3], count = 0;
+        for (uint32_t i = 0; i < host->mode_count && count < MAX_MODES; ++i, ++count) {
+            list[count][0] = host->modes[i].width; list[count][1] = host->modes[i].height; list[count][2] = host->modes[i].refresh_hz;
+        }
+        static const uint32_t num[] = {3, 2, 1}, den[] = {4, 3, 2};
+        for (unsigned k = 0; k < 3 && count < MAX_MODES; ++k) {
+            uint32_t w = host->modes[0].width * num[k] / den[k] & ~1u, h = host->modes[0].height * num[k] / den[k] & ~1u, dup = 0;
+            for (uint32_t j = 0; j < count; ++j) dup |= list[j][0] == w && list[j][1] == h;
+            if (!dup && w >= 640 && h >= 480) { list[count][0] = w; list[count][1] = h; list[count++][2] = host->modes[0].refresh_hz; }
+        }
+        set_modes(&list[0][0], count);
+        fprintf(stderr, "dxvk: %u display modes:", count);
+        for (uint32_t i = 0; i < count; ++i) fprintf(stderr, " %ux%u", list[i][0], list[i][1]);
+        fputc('\n', stderr);
     }
     setenv("DXVK_WSI_DRIVER", "SDL2", 0);
     // Source keys vendor paths (shadow depth textures, issue #20) on the PCI id:

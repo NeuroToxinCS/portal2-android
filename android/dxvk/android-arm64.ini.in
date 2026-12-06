@@ -1,0 +1,18 @@
+[binaries]
+c = '<NDK>/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe'
+cpp = '<NDK>/toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe'
+ar = '<NDK>/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-ar.exe'
+strip = '<NDK>/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe'
+glslang = ['python', '-I', '<THIS_DIR>/glslang_wrap.py']
+
+[built-in options]
+c_args = ['--target=aarch64-linux-android29', '-DDXVK_WSI_SDL2', '-I<DEPS>/include/SDL2']
+cpp_args = ['--target=aarch64-linux-android29', '-DDXVK_WSI_SDL2', '-I<DEPS>/include/SDL2']
+c_link_args = ['--target=aarch64-linux-android29']
+cpp_link_args = ['--target=aarch64-linux-android29', '-static-libstdc++', '-landroid']
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'armv8'
+endian = 'little'
