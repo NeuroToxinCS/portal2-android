@@ -273,6 +273,7 @@ static void pass_close(void) {
     pass_draws = 0; pass_clears = 0; pass_clear_mask = 0; pass_stencil_calls = 0;
 }
 // Appelé à chaque échange d'images (sdl_video.c).
+static void upload_poll(void);
 void rt_gl_pass_frame(void) {
     if (pass_state == -1) {
         const char *e = getenv("P2_PASS_TRACE");
@@ -282,6 +283,7 @@ void rt_gl_pass_frame(void) {
         mach_timebase_info(&base);
         if (pass_state) pass_deadline = mach_absolute_time() + (uint64_t)atol(e) * 1000000000ull * base.denom / base.numer;
     }
+    if (pass_state > 0) upload_poll();
     static unsigned poll;
     if (pass_state == 1 && pass_trigger) {
         if (++poll % 30 == 0 && !access(pass_trigger, F_OK)) { unlink(pass_trigger); pass_state = 2; pass_index = 0; pass_len = 0; }
@@ -291,6 +293,80 @@ void rt_gl_pass_frame(void) {
         fprintf(stderr, "[passes] image complète :\n%.*s[passes] fin\n", (int)pass_len, pass_log ? pass_log : "");
         pass_state = pass_trigger ? 1 : 3;   // avec un fichier déclencheur, on peut retracer
     }
+}
+// Suivi pour le détail par tracé (P2_PASS_TRACE défini) : format de chaque
+// texture (niveau 0, tel que demandé par togl), textures liées par unité, état
+// de mélange. Coût négligeable, et nul sans P2_PASS_TRACE.
+#define PASS_TEXTURES 65536
+typedef struct { uint32_t internal, format, type; uint16_t w, h; uint8_t compressed; } PassTexture;
+static PassTexture *pass_textures;
+static uint32_t pass_unit, pass_bound[16], pass_blend, pass_src = 1, pass_dst, pass_src_a = 1, pass_dst_a, pass_equation = 0x8006;
+static void pass_track(CPU *c, const char *name) {
+    uint32_t a = c->esp + 4;
+    if (!pass_textures && !(pass_textures = calloc(PASS_TEXTURES, sizeof(*pass_textures)))) return;
+    if (!strncmp(name, "glActiveTexture", 15)) {
+        uint32_t u = R32(a) - GL_TEXTURE0; if (u < 16) pass_unit = u;
+    } else if (!strncmp(name, "glBindTexture", 13)) {
+        if (R32(a) == GL_TEXTURE_2D || R32(a) == 0x8513 /* CUBE */) pass_bound[pass_unit] = R32(a + 4);
+    } else if (!strcmp(name, "glTexImage2D") && R32(a + 4) == 0) {
+        uint32_t t = pass_bound[pass_unit];
+        if (t < PASS_TEXTURES) pass_textures[t] = (PassTexture){R32(a + 8), R32(a + 24), R32(a + 28), (uint16_t)R32(a + 12), (uint16_t)R32(a + 16), 0};
+    } else if (!strncmp(name, "glCompressedTexImage2D", 22) && R32(a + 4) == 0) {
+        uint32_t t = pass_bound[pass_unit];
+        if (t < PASS_TEXTURES) pass_textures[t] = (PassTexture){R32(a + 8), 0, 0, (uint16_t)R32(a + 12), (uint16_t)R32(a + 16), 1};
+    } else if ((!strcmp(name, "glEnable") || !strcmp(name, "glDisable")) && R32(a) == GL_BLEND) {
+        pass_blend = name[2] == 'E';
+    } else if (!strcmp(name, "glBlendFunc")) {
+        pass_src = pass_src_a = R32(a); pass_dst = pass_dst_a = R32(a + 4);
+    } else if (!strncmp(name, "glBlendFuncSeparate", 19)) {
+        pass_src = R32(a); pass_dst = R32(a + 4); pass_src_a = R32(a + 8); pass_dst_a = R32(a + 12);
+    } else if (!strncmp(name, "glBlendEquation", 15)) {
+        pass_equation = R32(a);
+    }
+}
+// P2_UPLOAD_TRACE=/chemin (avec P2_PASS_TRACE pour le suivi des textures liées) :
+// à la création de ce fichier, 10 s de journal de chaque envoi, mise à jour,
+// copie ou génération de mipmaps de texture, avec la texture visée.
+static const char *upload_trigger;
+static uint64_t upload_until;
+static long upload_lines;
+static void upload_poll(void) {
+    static int read; static unsigned poll;
+    if (!read) { read = 1; upload_trigger = getenv("P2_UPLOAD_TRACE"); }
+    if (!upload_trigger || ++poll % 30) return;
+    if (access(upload_trigger, F_OK)) return;
+    unlink(upload_trigger);
+    mach_timebase_info_data_t base; mach_timebase_info(&base);
+    upload_until = mach_absolute_time() + 10000000000ull * base.denom / base.numer;
+    upload_lines = 0;
+    fprintf(stderr, "[uploads] début (10 s)\n");
+}
+static void upload_log(CPU *c, const char *name) {
+    if (!upload_until) return;
+    if (mach_absolute_time() > upload_until) { upload_until = 0; fprintf(stderr, "[uploads] fin, %ld lignes\n", upload_lines); return; }
+    int tex = !strncmp(name, "glTex", 5) && (strstr(name, "Image") || strstr(name, "Storage"));
+    int other = !strncmp(name, "glCompressedTex", 15) || !strncmp(name, "glCopyTex", 9) || !strncmp(name, "glGenerateMipmap", 16);
+    if ((!tex && !other) || upload_lines >= 4000) return;
+    uint32_t a = c->esp + 4;
+    ++upload_lines;
+    fprintf(stderr, "[uploads] %s unité %u tex %u : %#x %d %d %d %d %d %#x %#x\n", name, pass_unit, pass_bound[pass_unit],
+            R32(a), (int)R32(a + 4), (int)R32(a + 8), (int)R32(a + 12), (int)R32(a + 16), (int)R32(a + 20), R32(a + 24), R32(a + 28));
+}
+static void pass_draw_detail(void) {
+    char line[512]; int n = snprintf(line, sizeof(line), "    tracé%s", pass_blend ? "" : " opaque");
+    if (pass_blend)
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " mélange %#x %#x / %#x %#x éq %#x",
+                      pass_src, pass_dst, pass_src_a, pass_dst_a, pass_equation);
+    for (int u = 0; u < 16 && n < (int)sizeof(line) - 80; ++u) {
+        uint32_t t = pass_bound[u];
+        if (!t) continue;
+        PassTexture *p = pass_textures && t < PASS_TEXTURES ? &pass_textures[t] : NULL;
+        if (p && p->internal)
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " | u%d tex%u %#x%s %#x/%#x %ux%u", u, t, p->internal,
+                          p->compressed ? "c" : "", p->format, p->type, p->w, p->h);
+        else n += snprintf(line + n, sizeof(line) - (size_t)n, " | u%d tex%u ?", u, t);
+    }
+    pass_printf("%s\n", line);
 }
 static void pass_trace(CPU *c, const char *name) {
     uint32_t a = c->esp + 4;
@@ -305,6 +381,7 @@ static void pass_trace(CPU *c, const char *name) {
         ++pass_clears; pass_clear_mask |= R32(a);
     } else if (is_draw_call(name)) {
         ++pass_draws;
+        pass_draw_detail();
     } else if (!strncmp(name, "glStencil", 9) || !strcmp(name, "glClearStencil")) {
         ++pass_stencil_calls;
     } else if (!strcmp(name, "glEnable") && R32(a) == GL_STENCIL_TEST) {
@@ -345,6 +422,7 @@ static int gl_execute(CPU *c, const char *name, const RtGlEntry *entry, void *fn
         return 1;
     }
     if (__builtin_expect(blit_trace_start != -1, 0)) trace_gl(c, name);
+    if (__builtin_expect(pass_state > 0, 0)) { pass_track(c, name); upload_log(c, name); }
     if (__builtin_expect(pass_state == 2, 0)) pass_trace(c, name);
     uint32_t query_args = c->esp + 4;   // arguments, relus après l'appel (requêtes d'occlusion)
     int handled = entry->thunk(c, fn);
