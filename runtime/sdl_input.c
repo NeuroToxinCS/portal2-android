@@ -416,6 +416,16 @@ static int nudge_event(SDL_Event *e) {
     return 1;
 }
 
+// Android : SDL_PumpEvents bloque pendant la mise en pause de l'activité
+// (SDL_HINT_ANDROID_BLOCK_ON_PAUSE) et y met en pause puis relance l'audio, ce qui
+// attend le rappel audio ; ce rappel attend le verrou invité. Sans le relâcher ici,
+// le jeu restait figé (écran noir) au retour d'arrière-plan.
+#ifdef __ANDROID__
+static int poll_unlocked(SDL_Event *e) { unsigned saved = rt_guest_suspend(); int got = SDL_PollEvent(e); rt_guest_resume(saved); return got; }
+static void pump_unlocked(void) { unsigned saved = rt_guest_suspend(); SDL_PumpEvents(); rt_guest_resume(saved); }
+#define SDL_PollEvent poll_unlocked
+#define SDL_PumpEvents pump_unlocked
+#endif
 static void poll_into(CPU *c, uint32_t guest, int *got) {
     SDL_Event event;
     if (!guest) {

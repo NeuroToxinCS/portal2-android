@@ -215,6 +215,15 @@ its console to `portal2-userdata/portal2/console.log`).
     appears; `P2_GL_TRACE=1` works in release builds. Chapter select stays locked (`sv_unlockedchapters`
     did not help); test maps were loaded with `map sp_a1_wakeup` from the console (discards progress — ask).
 
+20. **Black screen forever after Home/recents, and a black border with the bottom cut off** (fixed 6 Dec).
+    Resume: SDL pauses/resumes audio inside `SDL_PumpEvents` when the activity pauses, which waits for
+    the audio callback, which waited for the guest lock held by the game thread polling events: deadlock.
+    `runtime/sdl_input.c` now releases the guest lock around `SDL_PollEvent`/`SDL_PumpEvents` on Android.
+    Border: the status/navigation bars shrank the surface to 2960x1769 while the game rendered 2960x1848.
+    `P2Activity` (`tools/android_apk.py`) now hides the bars (immersive, swipe shows them) and draws under
+    the camera cutout. Tested: Home at the main menu, reopen -> menu redrawn, full 2960x1848.
+    Not yet tested: resume in a level.
+
 ## Your devices
 
 Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1, Adreno 730, Android 16): tested. Galaxy S24 Ultra (8 Gen 3,
