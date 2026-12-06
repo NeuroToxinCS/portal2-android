@@ -353,7 +353,7 @@ static void upload_log(CPU *c, const char *name) {
             R32(a), (int)R32(a + 4), (int)R32(a + 8), (int)R32(a + 12), (int)R32(a + 16), (int)R32(a + 20), R32(a + 24), R32(a + 28));
 }
 static void pass_draw_detail(void) {
-    char line[512]; int n = snprintf(line, sizeof(line), "    tracé%s", pass_blend ? "" : " opaque");
+    char line[768]; int n = snprintf(line, sizeof(line), "    tracé%s", pass_blend ? "" : " opaque");
     if (pass_blend)
         n += snprintf(line + n, sizeof(line) - (size_t)n, " mélange %#x %#x / %#x %#x éq %#x",
                       pass_src, pass_dst, pass_src_a, pass_dst_a, pass_equation);
@@ -365,6 +365,28 @@ static void pass_draw_detail(void) {
             n += snprintf(line + n, sizeof(line) - (size_t)n, " | u%d tex%u %#x%s %#x/%#x %ux%u", u, t, p->internal,
                           p->compressed ? "c" : "", p->format, p->type, p->w, p->h);
         else n += snprintf(line + n, sizeof(line) - (size_t)n, " | u%d tex%u ?", u, t);
+    }
+    // Constantes entières/booléennes des shaders de togl (i0 = nombre de lumières des
+    // modèles, b0-b3) telles que le programme courant les voit.
+    static void (*get_integerv)(GLenum, GLint *);
+    static GLint (*get_location)(GLuint, const char *);
+    static void (*get_uniformiv)(GLuint, GLint, GLint *);
+    if (!get_integerv) {
+        get_integerv = rt_host_gl_symbol(NULL, "glGetIntegerv");
+        get_location = rt_host_gl_symbol(NULL, "glGetUniformLocation");
+        get_uniformiv = rt_host_gl_symbol(NULL, "glGetUniformiv");
+    }
+    GLint program = 0;
+    if (get_integerv && get_location && get_uniformiv) {
+        get_integerv(0x8B8D /* CURRENT_PROGRAM */, &program);
+        n += snprintf(line + n, sizeof(line) - (size_t)n, " | prog %d", program);
+        static const char *names[] = {"i0", "b0", "b1", "b2", "b3"};
+        for (int k = 0; program && k < 5 && n < (int)sizeof(line) - 20; ++k) {
+            GLint loc = get_location((GLuint)program, names[k]), v = -99;
+            if (loc < 0) continue;
+            get_uniformiv((GLuint)program, loc, &v);
+            n += snprintf(line + n, sizeof(line) - (size_t)n, " %s=%d", names[k], v);
+        }
     }
     pass_printf("%s\n", line);
 }

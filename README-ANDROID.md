@@ -226,6 +226,11 @@ its console to `portal2-userdata/portal2/console.log`).
     on GL ES (light constants, bool/int "dynamic combo" constants through togl -> gl4es -> essl3.c),
     not the CPU. Next: dump the shaders and constants of one dark-door draw (`P2_IOS_SHADER_DUMP` exists
     only in debug builds; enable it for release, plus `P2_PASS_TRACE`).
+    Shader dump (6 Dec, `P2_SHADER_DUMP=<device dir>` now works in release, 5,410 shaders on sp_a1_wakeup):
+    model vertex shaders loop `for (i < i0)` over lights and some declare `bool b0..b3`. The pass trace now
+    logs per draw the current program and its `i0`/`b0-b3` values: looking at the dark moving panel, model
+    draws had `i0` = 1 or 2 (3 draws 0): **the light count arrives**, so that path is ruled out. Next
+    suspects: the light/ambient-cube values in the `vc[]` array, and self-illumination (GLaDOS's eye).
     Ruled out 6 Dec: a missing sRGB encode on the default framebuffer (`P2_SRGB_STATS=1` counts draws to
     FBO 0 with GL_FRAMEBUFFER_SRGB on: 0 in 220,000 draws; `P2_SRGB_DEFAULT_FB=1` therefore changes nothing).
     Next: compare the engine's light-style values/scales (console, or a hook in the lifted code) with
