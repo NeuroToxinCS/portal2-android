@@ -844,6 +844,11 @@ SDL_GLContext rt_ios_gl_create_context(SDL_Window *window) {
     pthread_once(&once, start_gl4es);
     fprintf(stderr, "[gl-android] contexte ES 3, tampon par défaut %dx%d, GL_RENDERER = %s\n", drawable_width, drawable_height,
             real_get_string ? (const char *)real_get_string(GL_RENDERER) : "?");
+    // Portal views need a stencil buffer in the default framebuffer: log what EGL really gave.
+    int depth_bits = -1, stencil_bits = -1;
+    SDL_GL_GetAttribute(SDL_GL_DEPTH_SIZE, &depth_bits);
+    SDL_GL_GetAttribute(SDL_GL_STENCIL_SIZE, &stencil_bits);
+    fprintf(stderr, "[gl-android] default framebuffer: depth %d bits, stencil %d bits\n", depth_bits, stencil_bits);
     return context;
 }
 

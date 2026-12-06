@@ -12,7 +12,7 @@ Galaxy S24 Ultra.
 | Builds | **Yes.** NDK 30, API 28, arm64-v8a. `libmain.so` ~285 MB stripped, APK ~291 MB. |
 | Installs and starts | **Yes**, on the Galaxy Tab S8 Ultra (Android 16). Not yet tried on the S24 Ultra. |
 | Gets to | **the main menu and in-game** (reported by the person running it on the Tab S8 Ultra; not seen by the author), with the MP3 voices working once the Miles plugins are on the phone. |
-| Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16). |
+| Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17). |
 | Not done | touch controls, lower render resolution, Vulkan/Turnip, pause/resume. |
 
 Everything marked "believed" below was reasoned from the source or the logs and not confirmed.
@@ -150,6 +150,16 @@ its console to `portal2-userdata/portal2/console.log`).
     dependencies are not in `../work/android-deps/arm64-v8a`; if `android_apk.py` fails, `install` puts the
     *previous* APK on the phone.
 
+17. **Portals show only their closed surface (no view through them)**: the video-config autodetection
+    stores `r_portal_stencil_depth 0` in `config.cfg` for the Adreno, so the client never draws portal
+    views (found 6 Dec through the console: `cvarlist r_portal`). The packaged `launch.args` now adds
+    `+r_portal_stencil_depth 2` (`tools/build_android.py`, `launch_args`), which runs after `config.cfg`.
+    Diagnostics added on the way: `P2_PASS_TRACE=/sdcard/.../files/pass.trigger` traces one frame
+    (passes, clears, stencil calls, occlusion queries) each time that file is created (`adb shell touch`);
+    the log reports the default framebuffer's depth/stencil bits. Live console from the PC: launch with
+    `android_data.py args -condebug +con_enable 1`, then `adb shell input keyevent 68` (opens the console),
+    `adb shell input text "cvarlist%sr_portal"`, `adb shell input keyevent 66`; output in `android_data.py console`.
+
 ## Your devices
 
 Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1, Adreno 730, Android 16): tested. Galaxy S24 Ultra (8 Gen 3,
@@ -177,16 +187,13 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
 * **Untested**: pause/resume, controller reconnect mid-level, save/load across restarts, long sessions
   (heat, memory), Bluetooth audio, settings persistence, the Galaxy S24 Ultra.
 * **One menu freeze** (5 Dec, a build with extra controller logging) was seen once and not reproduced.
-* **Performance**: 10-40 FPS in levels on the Tab S8 Ultra. Measured 5 Dec (`sp_a1_intro3`, standing still,
-  `P2_FRAME_TIMES`): 12.6 FPS at 1920x1200 and 13.6 at 960x600, so it is **CPU-bound, not resolution-bound**.
-  The main thread uses ~70 ms CPU per frame; median frame 16 ms with frequent 130+ ms spikes (suspects:
-  shader compiles through gl4es, DXT textures decompressed on upload since `LIBGL_NODOWNSAMPLING`, guest
-  code). The game renders at 1920x1200 (`-w/-h` from the packaged `launch.args`), then scales to the screen.
+* **Performance**: 10-40 FPS in levels on the Tab S8 Ultra. The 5 Dec measurements (12.6 FPS at 1920x1200,
+  13.6 at 960x600) are **not valid**: the logs do not show the test map loading, so they sampled menus or
+  loading screens. CPU-bound vs GPU-bound is unknown; measure again during real play (`P2_FRAME_TIMES`, the
+  user starts the game; never `run`, which force-stops it). Suspects: shader compiles through gl4es, DXT
+  textures decompressed on upload (`LIBGL_NODOWNSAMPLING`), guest code, and since the portal fix, the extra
+  scene pass per visible portal.
   `P2_PROFILE` produced no file on Android in one try; not investigated.
-* **Portals render as if only one is open**: you can walk through, but neither portal shows the view through
-  the other (on PC they do). Portal 2 draws portal views with the stencil buffer; stencil 8 is requested and
-  `GL_OES_packed_depth_stencil` is used, so the cause is likely in togl/gl4es stencil or render-target
-  handling. Not investigated.
 * **Crash or close when loading a save** (reported 5 Dec, log overwritten by later test runs): reproduce,
   then `python tools/android_data.py crash`.
 * `README.md`, `STATUS.md` and the project `CLAUDE.md` still describe Mac/iOS only and do not point here.

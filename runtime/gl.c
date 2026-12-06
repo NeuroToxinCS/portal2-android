@@ -22,6 +22,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #define GL_SYNC_KIND 0x474c5359u  // 'GLSY'
 // ARB_map_buffer_range (gl3.h, absent de glext.h).
@@ -249,7 +250,8 @@ static void trace_gl(CPU *c, const char *name) {
 static int pass_state = -1;   // -1 inconnu, 0 inactif, 1 attente, 2 image en cours, 3 fini
 static uint64_t pass_deadline;
 static uint32_t pass_fb, pass_vw, pass_vh, pass_clears, pass_clear_mask;
-static long pass_draws, pass_index;
+static long pass_draws, pass_index, pass_stencil_calls;
+static const char *pass_trigger;   // P2_PASS_TRACE=/chemin : trace l'image qui suit la création de ce fichier
 static char *pass_log; static size_t pass_len, pass_cap;
 static void pass_printf(const char *format, ...) __attribute__((format(printf, 1, 2)));
 static void pass_printf(const char *format, ...) {
@@ -266,24 +268,28 @@ static void pass_printf(const char *format, ...) {
 }
 static void pass_close(void) {
     if (pass_draws || pass_clears)
-        pass_printf("passe %ld : fb %u, zone %ux%u, %ld dessins, %u effacements (masque %#x)\n",
-                    pass_index++, pass_fb, pass_vw, pass_vh, pass_draws, pass_clears, pass_clear_mask);
-    pass_draws = 0; pass_clears = 0; pass_clear_mask = 0;
+        pass_printf("passe %ld : fb %u, zone %ux%u, %ld dessins, %u effacements (masque %#x), %ld appels stencil\n",
+                    pass_index++, pass_fb, pass_vw, pass_vh, pass_draws, pass_clears, pass_clear_mask, pass_stencil_calls);
+    pass_draws = 0; pass_clears = 0; pass_clear_mask = 0; pass_stencil_calls = 0;
 }
 // Appelé à chaque échange d'images (sdl_video.c).
 void rt_gl_pass_frame(void) {
     if (pass_state == -1) {
         const char *e = getenv("P2_PASS_TRACE");
         pass_state = e && *e ? 1 : 0;
+        if (e && *e == '/') pass_trigger = e;
         mach_timebase_info_data_t base;
         mach_timebase_info(&base);
         if (pass_state) pass_deadline = mach_absolute_time() + (uint64_t)atol(e) * 1000000000ull * base.denom / base.numer;
     }
-    if (pass_state == 1 && mach_absolute_time() >= pass_deadline) { pass_state = 2; pass_index = 0; pass_len = 0; }
+    static unsigned poll;
+    if (pass_state == 1 && pass_trigger) {
+        if (++poll % 30 == 0 && !access(pass_trigger, F_OK)) { unlink(pass_trigger); pass_state = 2; pass_index = 0; pass_len = 0; }
+    } else if (pass_state == 1 && mach_absolute_time() >= pass_deadline) { pass_state = 2; pass_index = 0; pass_len = 0; }
     else if (pass_state == 2) {
         pass_close();
         fprintf(stderr, "[passes] image complète :\n%.*s[passes] fin\n", (int)pass_len, pass_log ? pass_log : "");
-        pass_state = 3;
+        pass_state = pass_trigger ? 1 : 3;   // avec un fichier déclencheur, on peut retracer
     }
 }
 static void pass_trace(CPU *c, const char *name) {
@@ -299,6 +305,10 @@ static void pass_trace(CPU *c, const char *name) {
         ++pass_clears; pass_clear_mask |= R32(a);
     } else if (is_draw_call(name)) {
         ++pass_draws;
+    } else if (!strncmp(name, "glStencil", 9) || !strcmp(name, "glClearStencil")) {
+        ++pass_stencil_calls;
+    } else if (!strcmp(name, "glEnable") && R32(a) == GL_STENCIL_TEST) {
+        pass_printf("  glEnable(STENCIL_TEST)\n");
     } else if (!strncmp(name, "glBlitFramebuffer", 17)) {
         pass_close();
         pass_printf("  copie blit src %d,%d-%d,%d -> dst %d,%d-%d,%d masque %#x filtre %#x\n", (int)R32(a), (int)R32(a + 4),
@@ -336,7 +346,14 @@ static int gl_execute(CPU *c, const char *name, const RtGlEntry *entry, void *fn
     }
     if (__builtin_expect(blit_trace_start != -1, 0)) trace_gl(c, name);
     if (__builtin_expect(pass_state == 2, 0)) pass_trace(c, name);
+    uint32_t query_args = c->esp + 4;   // arguments, relus après l'appel (requêtes d'occlusion)
     int handled = entry->thunk(c, fn);
+    if (__builtin_expect(pass_state == 2, 0)) {
+        if (!strncmp(name, "glBeginQuery", 12))
+            pass_printf("  %s(%#x, %u)\n", name, R32(query_args), R32(query_args + 4));
+        else if (!strncmp(name, "glGetQueryObject", 16) && R32(query_args + 8))
+            pass_printf("  %s(%u, %#x) -> %u\n", name, R32(query_args), R32(query_args + 4), R32(R32(query_args + 8)));
+    }
     if (timing) { gl_ticks[index] += mach_absolute_time() - start; ++gl_counts[index]; }
     if (kind == GL_KIND_DATA && stream_enabled()) stream_after(c, kind);
     return handled;

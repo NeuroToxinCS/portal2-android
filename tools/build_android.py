@@ -299,6 +299,11 @@ def launch_args(game, config):
     """Arguments of a launch from the launcher (android/main_android.c adds the data
     folders). The language comes from tools/language.py at build time, as on iOS."""
     words = ['-game', game['mod'], '-novid', '-fullscreen']
+    if game['mod'] == 'portal2':
+        # The video config autodetection saves r_portal_stencil_depth 0 for the Adreno
+        # (an unknown GPU, low preset): portals then never show the view through them.
+        # A +command runs after config.cfg, so it wins at every launch.
+        words += ['+r_portal_stencil_depth', '2']
     return ['--', *words, *language.language_args(config, words)]
 
 
