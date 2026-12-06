@@ -505,6 +505,14 @@ static MetalView *metal_views;
 
 uint32_t rt_sdl_window_flags(uint32_t guest_flags) {
     if (!(guest_flags & SDL_WINDOW_VULKAN)) return guest_flags;
+#ifdef __ANDROID__
+    // DXVK (runtime/android/dxvk_android.c) creates its own Vulkan surface
+    // from the window's ANativeWindow with the chosen driver. The window keeps
+    // SDL_WINDOW_VULKAN: without it SDL's Android backend puts an EGL surface
+    // on the ANativeWindow, and vkCreateAndroidSurfaceKHR then fails with
+    // VK_ERROR_NATIVE_WINDOW_IN_USE_KHR.
+    return guest_flags & ~(uint32_t)SDL_WINDOW_OPENGL;
+#endif
     return (guest_flags & ~(uint32_t)(SDL_WINDOW_VULKAN | SDL_WINDOW_OPENGL)) | SDL_WINDOW_METAL;
 }
 

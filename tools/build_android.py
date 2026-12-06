@@ -167,6 +167,8 @@ def main():
     ap.add_argument('--ndk', type=Path, help='NDK folder (default: ANDROID_NDK_HOME, else the newest under the SDK)')
     ap.add_argument('--api', type=int, default=DEFAULT_API, help=f'Android API level (default {DEFAULT_API})')
     ap.add_argument('--deps', type=Path, help='dependency prefix (default ../work/android-deps/arm64-v8a)')
+    ap.add_argument('--dxvk', type=Path, help='DXVK bundle (include/, lib/; default ../third_party/android-dxvk if present): '
+                    'Direct3D 9 through DXVK/Vulkan, see README-ANDROID "Vulkan renderer"')
     ap.add_argument('--objdump', help='LLVM objdump for the lift (default: the NDK\'s)')
     ap.add_argument('--reuse-generated', action='store_true', help='see above')
     games.add_argument(ap)
@@ -185,6 +187,15 @@ def main():
     for needed in ('lib/libSDL2.so', 'lib/libopenal.a', 'lib/libfreetype.a', 'lib/libgl4es.a', 'include/SDL2/SDL.h'):
         if not (deps / needed).exists():
             sys.exit(f'build_android: {deps / needed} missing: run python android/deps/build_deps.py first')
+    dxvk = (args.dxvk or ROOT.parent / 'third_party/android-dxvk').resolve()
+    if args.dxvk or dxvk.is_dir():
+        for needed in DXVK_FILES:
+            if not (dxvk / needed).exists():
+                sys.exit(f'build_android: {dxvk / needed} missing (DXVK bundle, README-ANDROID "Vulkan renderer")')
+        print(f'DXVK bundle: {dxvk}')
+    else:
+        dxvk = None
+        print('no DXVK bundle: OpenGL ES only')
     ndk = find_ndk(args.ndk)
     tools = toolchain(ndk)
     build_game.CLANG = str(tools['clang'])   # compile_units runs build_game.CLANG
@@ -214,6 +225,8 @@ def main():
                      # gl4es's GL/gl.h last: the NDK's GLES3 headers must win for <GLES3/gl3.h>
                      '-idirafter', f'{deps}/include/gl4es',
                      '-include', 'runtime/android/compat.h']
+    if dxvk:
+        runtime_flags += ['-DRT_DXVK', '-DRT_D3D9METAL_STATIC', f'-I{dxvk}/include']
     generated_flags = [*base, f'-O{args.opt}', '-gline-tables-only', *build_game.GENERATED_TUNING, *WARNINGS, *memory,
                        '-Iruntime']
     sources = build_dir / 'gen/src'
@@ -250,6 +263,7 @@ def main():
     # (hidden by --exclude-libs) so the APK needs no libc++_shared.so.
     link = [str(tools['clang++']), target, '-shared', '-static-libstdc++', '-o', str(debug_so), f'@{response}',
             str(deps / 'lib/libgl4es.a'), str(deps / 'lib/libfreetype.a'), str(deps / 'lib/libopenal.a'),
+            *([str(dxvk / 'lib/libadrenotools.a'), str(dxvk / 'lib/liblinkernsbypass.a')] if dxvk else []),
             f'-L{deps}/lib', '-lSDL2', '-lOpenSLES', '-llog', '-landroid', '-ldl', '-lm', '-lz',
             '-Wl,-soname,libmain.so', '-Wl,--no-undefined', '-Wl,--exclude-libs,ALL',
             '-Wl,-z,max-page-size=16384', '-Wl,--build-id=sha1']
@@ -271,6 +285,11 @@ def main():
     for name in ('libSDL2.so', 'libhidapi.so'):   # SDL's JNI half (and its HID helper, when it was built)
         if (deps / 'lib' / name).exists():
             shutil.copy2(deps / 'lib' / name, lib_dir / name)
+    for name in DXVK_LIBS:   # loaded at run time (dlopen, adrenotools hooks), never DT_NEEDED
+        if dxvk and (dxvk / 'lib' / name).exists():
+            shutil.copy2(dxvk / 'lib' / name, lib_dir / name)
+        elif not dxvk and (lib_dir / name).exists():
+            (lib_dir / name).unlink()   # an earlier DXVK build's copy
     check_needed(tools['llvm-readelf'], lib_dir)
     assets = out_dir / 'assets'
     assets.mkdir(parents=True, exist_ok=True)
@@ -279,6 +298,13 @@ def main():
     print(f'{lib_dir / "libmain.so"}: {size / 1e6:.0f} MB stripped, {time.time() - started:.0f} s in total')
     print('next: python tools/android_apk.py')
 
+
+# DXVK bundle layout (README-ANDROID "Vulkan renderer"); libvulkan_freedreno.so (bundled Turnip) is optional.
+DXVK_FILES = ('include/vulkan/vulkan.h', 'include/adrenotools/driver.h', 'lib/libadrenotools.a', 'lib/liblinkernsbypass.a',
+              'lib/libdxvk_d3d9.so', 'lib/libmain_hook.so', 'lib/libhook_impl.so', 'lib/libfile_redirect_hook.so',
+              'lib/libgsl_alloc_hook.so')
+DXVK_LIBS = ('libdxvk_d3d9.so', 'libmain_hook.so', 'libhook_impl.so', 'libfile_redirect_hook.so', 'libgsl_alloc_hook.so',
+             'libvulkan_freedreno.so')
 
 SYSTEM_LIBS = {'libc.so', 'libm.so', 'libdl.so', 'liblog.so', 'libandroid.so', 'libz.so', 'libOpenSLES.so', 'libGLESv2.so',
                'libGLESv3.so', 'libEGL.so', 'libstdc++.so'}
