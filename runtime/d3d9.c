@@ -1081,7 +1081,18 @@ static int d3d9_present_call(CPU *c, const char *name, void *data) {
         rt_d3d9_draw_overlay(device);
     }
     uint64_t ticket = ++presents_started;
+#ifdef RT_DXVK
+    // DXVK waits inside Present (frame latency fence, swapchain acquire,
+    // FIFO vsync) without the blocking_begin/end brackets libd3d9metal uses:
+    // release the guest gate meanwhile so other game threads keep running, as
+    // SDL_GL_SwapWindow does on the OpenGL path. DXVK serializes concurrent
+    // device calls itself (forced D3DCREATE_MULTITHREADED in its Android patch).
+    host_blocking_begin(NULL);
     d3d9_call(c, name, data);
+    host_blocking_end(NULL);
+#else
+    d3d9_call(c, name, data);
+#endif
     if ((int32_t)c->eax >= 0) {
         if (presents_done < ticket) presents_done = ticket;
         rt_frame_log_tick();                                  // P2_FRAME_LOG, Mac et iOS (sdl_video.c)
