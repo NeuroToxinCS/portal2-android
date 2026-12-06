@@ -210,6 +210,16 @@ its console to `portal2-userdata/portal2/console.log`).
     and the mean texel vs the previous upload (brighter data lost on the GPU side, or engine data
     unchanged = guest/CPU-side); (b) try `P2_GL_STREAM_UNSYNC=0` (vertex colours of sprites/particles);
     (c) compare with a Mac run of the same map if available.
+    **6 Dec, lightmap log** (`P2_LIGHTMAP_LOG=1` in env.txt, `[u16]` lines in game.log, runtime/android/gl_android.c
+    `u16_log`): on sp_a1_wakeup all lightmap pages (512x256 RGBA/UNSIGNED_SHORT) go through the half-float
+    path, no PBO. When Wheatley flips the switch the engine re-uploads page 813 ten times with **identical
+    data** (mean 44, max 1782 of 65535, first channel, every 7th texel): the new light never reaches the data.
+    So the lightmap **composition on the CPU** (lifted engine code adding light styles) is the prime suspect,
+    not the GPU path; the whole game being dim (user: always, everywhere) fits the same cause. Every 16-bit
+    upload is followed by GL error 0x500, possibly stale from an earlier call (not yet isolated).
+    Next: compare the engine's light-style values/scales (console, or a hook in the lifted code) with
+    expected ones; suspects are float semantics of lifted SSE code on an arm64 host (flush-to-zero/DAZ,
+    conversion rounding).
     Diagnostics: `P2_PASS_TRACE=/path/trigger` now also logs per draw the blend state and every bound
     texture's format/size; `P2_UPLOAD_TRACE=/path/trigger` logs 10 s of texture uploads after the file
     appears; `P2_GL_TRACE=1` works in release builds. Chapter select stays locked (`sv_unlockedchapters`

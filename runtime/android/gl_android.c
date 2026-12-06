@@ -760,6 +760,23 @@ static size_t texel_bytes(GLenum format, GLenum type) {
     default: return 0;
     }
 }
+// P2_LIGHTMAP_LOG=1 : chaque envoi 16 bits (cartes de lumière) : texture, chemin pris,
+// PBO lié, moyenne du premier canal, erreur GL après l'envoi (300 lignes au plus).
+static void u16_log(const char *fn, GLuint texture, GLint level, GLsizei w, GLsizei h, GLenum f, const char *path, int pbo, const void *d, int n) {
+    static int on = -1, lines;
+    if (on < 0) on = getenv("P2_LIGHTMAP_LOG") != NULL;
+    if (!on || lines >= 300) return;
+    ++lines;
+    double mean = -1; unsigned max = 0;
+    if (d && !pbo && n > 0) {
+        const unsigned short *p = d; size_t count = (size_t)w * h; double sum = 0;
+        for (size_t k = 0; k < count; k += 7) { sum += p[k * n]; if (p[k * n] > max) max = p[k * n]; }
+        mean = sum / ((count + 6) / 7);
+    }
+    GLenum (*error)(void) = gl4es_GetProcAddress("glGetError");
+    fprintf(stderr, "[u16] %s tex %u lvl %d %dx%d fmt %#x path %s pbo %d mean %.0f max %u err %#x\n",
+            fn, texture, level, w, h, f, path, pbo, mean, max, error ? error() : 0);
+}
 static void tex_image_2d(GLenum t, GLint l, GLint i, GLsizei w, GLsizei h, GLint b, GLenum f, GLenum ty, const void *d) {
     narrow_init();
     rt_ios_srgb_tex_image(t, l, i);
@@ -777,11 +794,16 @@ static void tex_image_2d(GLenum t, GLint l, GLint i, GLsizei w, GLsizei h, GLint
     }
     GLint half = ty == GL_UNSIGNED_SHORT && n >= 3 ? half_internal(i) : 0;
     if (t == GL_TEXTURE_2D) mark_half(bound_2d(), half != 0);
-    if (ty != GL_UNSIGNED_SHORT || !n) { g4_tex_image_2d_plain(t, l, i, w, h, b, f, ty, d); free(zeros); return; }
+    if (ty != GL_UNSIGNED_SHORT || !n) {
+        g4_tex_image_2d_plain(t, l, i, w, h, b, f, ty, d); free(zeros);
+        if (ty == GL_UNSIGNED_SHORT) u16_log("image", bound_2d(), l, w, h, f, pbo ? "raw-pbo" : "raw", pbo, d, channels(f));
+        return;
+    }
     if (half) {
         unsigned short *data = half_u16(d, w, h, n, &f);
         { GLint previous = unpack_alignment_push(2); g4_tex_image_2d_plain(t, l, half, w, h, b, f, GL_HALF_FLOAT, d ? data : NULL); unpack_alignment_pop(previous); }
         free(data);
+        u16_log("image", bound_2d(), l, w, h, f, "half", pbo, d, n);
         return;
     }
     unsigned char *narrow = narrow_u16(d, w, h, n);
@@ -790,21 +812,27 @@ static void tex_image_2d(GLenum t, GLint l, GLint i, GLsizei w, GLsizei h, GLint
 }
 static void tex_sub_image_2d(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLsizei h, GLenum f, GLenum ty, const void *d) {
     narrow_init();
-    int n = channels(f);
-    if (ty == GL_UNSIGNED_SHORT && unpack_pbo("glTexSubImage2D")) n = 0;   // voir unpack_pbo
-    if (ty != GL_UNSIGNED_SHORT || !n) { g4_tex_sub_image_2d_plain(t, l, x, y, w, h, f, ty, d); return; }
+    int n = channels(f), n0 = n, pbo = 0;
+    if (ty == GL_UNSIGNED_SHORT && (pbo = unpack_pbo("glTexSubImage2D"))) n = 0;   // voir unpack_pbo
+    if (ty != GL_UNSIGNED_SHORT || !n) {
+        g4_tex_sub_image_2d_plain(t, l, x, y, w, h, f, ty, d);
+        if (ty == GL_UNSIGNED_SHORT) u16_log("sub", bound_2d(), l, w, h, f, "raw", pbo, d, n0);
+        return;
+    }
     GLuint texture = t == GL_TEXTURE_2D ? bound_2d() : 0;
     if (texture && texture < half_size && half_textures[texture]) {
         unsigned short *data = half_u16(d, w, h, n, &f);
-        if (!data) return;
+        if (!data) { u16_log("sub", texture, l, w, h, f, "half-nodata", pbo, d, n0); return; }
         { GLint previous = unpack_alignment_push(2); g4_tex_sub_image_2d_plain(t, l, x, y, w, h, f, GL_HALF_FLOAT, data); unpack_alignment_pop(previous); }
         free(data);
+        u16_log("sub", texture, l, w, h, f, "half", pbo, d, n0);
         return;
     }
     unsigned char *narrow = narrow_u16(d, w, h, n);
-    if (!narrow) return;
+    if (!narrow) { u16_log("sub", texture, l, w, h, f, "narrow-nodata", pbo, d, n0); return; }
     { GLint previous = unpack_alignment_push(1); g4_tex_sub_image_2d_plain(t, l, x, y, w, h, f, GL_UNSIGNED_BYTE, narrow); unpack_alignment_pop(previous); }
     free(narrow);
+    u16_log("sub", texture, l, w, h, f, "narrow", pbo, d, n0);
 }
 
 // Références directes de gl.c, que gl4es n'exporte pas sous ces noms.
