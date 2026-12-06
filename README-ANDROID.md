@@ -5,14 +5,15 @@ An unofficial Android (arm64) port of the project's native Portal 2 build, done 
 the game. Written and debugged step by step with a Windows PC, a Galaxy Tab S8 Ultra and, later, a
 Galaxy S24 Ultra.
 
-## Status (5 December 2026)
+## Status (6 December 2026)
 
 | | |
 |---|---|
-| Builds | **Yes.** NDK 30, API 28, arm64-v8a. `libmain.so` ~285 MB stripped, APK ~291 MB. |
+| Builds | **Yes.** NDK 30, API 29 (native ELF TLS; was 28), arm64-v8a. `libmain.so` ~285 MB stripped, APK ~291 MB. |
 | Installs and starts | **Yes**, on the Galaxy Tab S8 Ultra (Android 16). Not yet tried on the S24 Ultra. |
 | Gets to | **the main menu and in-game** (reported by the person running it on the Tab S8 Ultra; not seen by the author), with the MP3 voices working once the Miles plugins are on the phone. |
-| Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17). |
+| Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17), buffer-upload stalls (18). |
+| Open bug | **lighting** (19): GLaDOS eye black, breaker-room switch changes nothing, some surfaces dark, white specks under GLaDOS. |
 | Not done | touch controls, lower render resolution, Vulkan/Turnip, pause/resume. |
 
 Everything marked "believed" below was reasoned from the source or the logs and not confirmed.
@@ -160,11 +161,41 @@ its console to `portal2-userdata/portal2/console.log`).
     `android_data.py args -condebug +con_enable 1`, then `adb shell input keyevent 68` (opens the console),
     `adb shell input text "cvarlist%sr_portal"`, `adb shell input keyevent 66`; output in `android_data.py console`.
 
+18. **20 FPS, then corruption after the first fix (buffer streaming)**: `stream_subdata` (runtime/gl.c) appends
+    to dynamic buffers through `glMapBufferRange(UNSYNCHRONIZED)` in `es3_buffer_sub_data`
+    (runtime/android/gl_android.c). With `GL_MAP_INVALIDATE_RANGE_BIT` the Adreno driver allocated a staging
+    copy per call (simpleperf: ~half the frame). Without any invalidation the image corrupted progressively.
+    Fix (commit eec414c): no per-write invalidation, `GL_MAP_INVALIDATE_BUFFER_BIT` on the first append after
+    each `glBufferData` (`rt_ios_gl_unsync_next == 2`). 20 -> 40-60 FPS, clean image (confirmed by the user).
+    `P2_MAP_INVALIDATE=1` restores the old flag; `P2_STREAM_STATS=1` logs `[stream]`/`[stream-es]` counters;
+    `P2_GL_STREAM_UNSYNC=0` disables the unsynchronized path (not yet tried for bug 19).
+    Then API 28 -> 29 (commit e353c0b): emulated TLS (`__emutls_get_address`) was hot in profiles.
+
+19. **OPEN — lighting bug** (6 Dec). Symptoms: GLaDOS's yellow eye is black; Wheatley's breaker-room switch
+    (sp_a1_wakeup) changes nothing on screen; some textures dark; white particles/splashes under GLaDOS
+    as she drags on the floor. Believed to be one cause. Ruled out (each tested on the device, no change):
+    `cpu_level` 2, `mat_hdr_level` 1/0, `P2_IOS_BGRA=0`, `P2_IOS_SRGB=0` (only darker),
+    `mat_force_tonemap_scale 1`, an RGBA16->RGBA16F rewrite in gl.c (reverted), shader compile/link errors
+    and texture upload GL errors (none logged). Facts: on the switch the engine **does** upload full
+    512x256 RGBA/UNSIGNED_SHORT `glTexSubImage2D` to the lightmap pages (textures 840, 842); the eye frame
+    has ~80 additive draws with ordinary DXT textures. Compile flags for generated code are identical to
+    iOS (`build_android.py` vs `build_ios.py`). Android converts 16-bit textures itself
+    (`tex_image_2d`/`tex_sub_image_2d` in gl_android.c: RGBA16 -> RGBA16F half floats, value/65535, or
+    narrowed to 8 bits); sub-uploads choose half vs 8-bit from a per-texture-name table set at
+    `glTexImage2D` time. **Next steps**: (a) log, per lightmap sub-upload, which path ran, the GL error,
+    and the mean texel vs the previous upload (brighter data lost on the GPU side, or engine data
+    unchanged = guest/CPU-side); (b) try `P2_GL_STREAM_UNSYNC=0` (vertex colours of sprites/particles);
+    (c) compare with a Mac run of the same map if available.
+    Diagnostics: `P2_PASS_TRACE=/path/trigger` now also logs per draw the blend state and every bound
+    texture's format/size; `P2_UPLOAD_TRACE=/path/trigger` logs 10 s of texture uploads after the file
+    appears; `P2_GL_TRACE=1` works in release builds. Chapter select stays locked (`sv_unlockedchapters`
+    did not help); test maps were loaded with `map sp_a1_wakeup` from the console (discards progress — ask).
+
 ## Your devices
 
 Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1, Adreno 730, Android 16): tested. Galaxy S24 Ultra (8 Gen 3,
 Adreno 750): not tried yet. Both are Adreno, hence candidates for Turnip later; both use 4 KiB pages.
-The runtime targets API 28 (Android 9) as a minimum; that does not limit newer phones. The manifest
+The runtime targets API 29 (Android 10) as a minimum; that does not limit newer phones. The manifest
 targets SDK 34 on purpose (believed: Android 16 stops honouring a locked orientation on large screens
 for apps targeting it; this game needs landscape; untested).
 
@@ -178,7 +209,7 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
 
 ## Not documented / not verified yet
 
-* **Exact tool versions**: NDK 30 and API 28 are known; JDK, CMake and build-tools versions used for the
+* **Exact tool versions**: NDK 30 and API 29 are known; JDK, CMake and build-tools versions used for the
   first working build are not recorded (`android_apk.py` found build-tools 36.0.0, platform android-37).
 * **Earlier port history**: why each overlay version changed is only in the Claude chats used to write it;
   the zips were not compared one by one.
@@ -187,12 +218,12 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
 * **Untested**: pause/resume, controller reconnect mid-level, save/load across restarts, long sessions
   (heat, memory), Bluetooth audio, settings persistence, the Galaxy S24 Ultra.
 * **One menu freeze** (5 Dec, a build with extra controller logging) was seen once and not reproduced.
-* **Performance**: 10-40 FPS in levels on the Tab S8 Ultra. The 5 Dec measurements (12.6 FPS at 1920x1200,
-  13.6 at 960x600) are **not valid**: the logs do not show the test map loading, so they sampled menus or
-  loading screens. CPU-bound vs GPU-bound is unknown; measure again during real play (`P2_FRAME_TIMES`, the
-  user starts the game; never `run`, which force-stops it). Suspects: shader compiles through gl4es, DXT
-  textures decompressed on upload (`LIBGL_NODOWNSAMPLING`), guest code, and since the portal fix, the extra
-  scene pass per visible portal.
+* **Performance** (6 Dec, in play, after fix 18): 40-60 FPS on the Tab S8 Ultra at native 2960x1848,
+  with a CPU-bound hitch every 20-30 s (cause not isolated). simpleperf (needs `adb shell setprop
+  security.perf_harden 0`, until reboot; `simpleperf record --app com.p2recomp.portal2 -o /data/local/tmp/x.data`)
+  shows guest-lock contention with the audio thread (`rt_guest_poll` ~12%, futex) and `rt_call_import`/
+  `rt_lookup` ~10%. Next, after bug 19: those two, then a lower render resolution. In-game `cpu_level`
+  was autodetected 0 (default 3); on the device it is currently 2 from testing.
   `P2_PROFILE` produced no file on Android in one try; not investigated.
 * **Crash or close when loading a save** (reported 5 Dec, log overwritten by later test runs): reproduce,
   then `python tools/android_data.py crash`.
