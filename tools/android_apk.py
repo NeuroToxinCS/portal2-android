@@ -91,6 +91,8 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
 import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
@@ -100,8 +102,8 @@ import java.io.FileOutputStream;
 
 public class ImportActivity extends Activity {
     static final File SOURCE = new File("/storage/emulated/0/Portal2");
-    TextView text; ProgressBar bar; boolean asked, running;
-    long total, done; int files, failed;
+    TextView text; ProgressBar bar; Button first, second; boolean running;
+    long total, done; int count, files, failed;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -111,21 +113,64 @@ public class ImportActivity extends Activity {
         layout.setBackgroundColor(Color.BLACK); layout.setPadding(120, 0, 120, 0);
         text = new TextView(this); text.setTextColor(Color.WHITE); text.setTextSize(20); text.setGravity(Gravity.CENTER);
         bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal); bar.setMax(1000);
-        layout.addView(text); layout.addView(bar);
+        LinearLayout buttons = new LinearLayout(this); buttons.setGravity(Gravity.CENTER); buttons.setPadding(0, 40, 0, 0);
+        first = new Button(this); second = new Button(this);
+        buttons.addView(first); buttons.addView(second);
+        layout.addView(text); layout.addView(bar); layout.addView(buttons);
         setContentView(layout);
+        bar.setVisibility(View.GONE);
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         if (running) return;
-        if (!hasFiles(SOURCE)) { startGame(); return; }
-        if (!allowed()) {
-            if (asked) { text.setText("Portal 2 needs \"All files access\" to import the files in Portal2.\nAllow it, then come back; or move the folder away to skip."); return; }
-            asked = true; askPermission(); return;
+        boolean portal2 = SOURCE.isDirectory();
+        if (portal2 && !allowed()) {
+            show("A Portal2 folder was found in internal storage.\nPortal 2 needs \"All files access\" to move the game files from it.",
+                 "Allow access", this::askPermission);
+            return;
         }
+        if (portal2 && hasFiles(SOURCE)) { offer(); return; }
+        if (dataReady()) { startGame(); return; }
+        show("Game files are missing.\n\nCopy them into a folder named Portal2 at the top of internal storage:\n"
+             + "Portal2/game (from your Steam install: bin, platform, update, portal2, portal2_dlc1, portal2_dlc2),\n"
+             + "Portal2/linux and Portal2/prep (from the build PC).\nThen start the game again.", null, null);
+    }
+
+    boolean dataReady() {
+        File own = getExternalFilesDir(null);
+        return own != null && new File(own, "game/portal2").isDirectory() && new File(own, "linux").isDirectory()
+            && new File(own, "prep").isDirectory();
+    }
+    // Message, an optional action button, and always a Quit button.
+    void show(String message, String action, Runnable onAction) {
+        text.setText(message);
+        bar.setVisibility(View.GONE);
+        first.setVisibility(action != null ? View.VISIBLE : View.GONE);
+        if (action != null) { first.setText(action); first.setOnClickListener(v -> onAction.run()); }
+        second.setVisibility(View.VISIBLE); second.setText("Quit");
+        second.setOnClickListener(v -> finishAndRemoveTask());
+    }
+    void offer() {
+        text.setText("Looking at the Portal2 folder...");
+        first.setVisibility(View.GONE); second.setVisibility(View.GONE);
         running = true;
-        text.setText("Preparing import...");
+        new Thread(() -> {
+            total = 0; count = 0; measure(SOURCE);
+            runOnUiThread(() -> {
+                running = false;
+                show(String.format("Found %d files (%.1f GB) in the Portal2 folder.\nThey will be moved into the game's own folder "
+                     + "(Android/data/@PACKAGE@), replacing files with the same names.", count, total / 1e9),
+                     "Move files and start game", this::startImport);
+            });
+        }).start();
+    }
+    void startImport() {
+        running = true;
+        first.setVisibility(View.GONE); second.setVisibility(View.GONE);
+        bar.setVisibility(View.VISIBLE); bar.setProgress(0);
+        text.setText("Moving game files...");
         new Thread(this::importAll).start();
     }
 
@@ -152,20 +197,22 @@ public class ImportActivity extends Activity {
     }
     void measure(File dir) {
         File[] list = dir.listFiles();
-        if (list != null) for (File f : list) { if (f.isDirectory()) measure(f); else total += f.length(); }
+        if (list != null) for (File f : list) { if (f.isDirectory()) measure(f); else { total += f.length(); count++; } }
     }
     void importAll() {
-        measure(SOURCE);
+        files = 0; failed = 0; done = 0;
         File target = getExternalFilesDir(null);
         long started = System.currentTimeMillis();
         if (target != null) move(SOURCE, target);
         long seconds = (System.currentTimeMillis() - started) / 1000;
         android.util.Log.i("p2", "import: " + files + " files, " + (done >> 20) + " MB, " + failed + " failed, " + seconds + " s");
         runOnUiThread(() -> {
-            if (failed > 0) {
-                text.setText(failed + " file(s) could not be moved; they stay in Portal2 and are retried at the next launch.\nStarting the game...");
-                text.postDelayed(this::startGame, 4000);
-            } else startGame();
+            running = false;
+            if (failed > 0)
+                show(failed + " file(s) could not be moved; they stay in Portal2 and are retried at the next launch.",
+                     "Start game anyway", this::startGame);
+            else if (dataReady()) startGame();
+            else onResume();   // still incomplete: the missing-files message
         });
     }
     void move(File from, File to) {
@@ -182,7 +229,7 @@ public class ImportActivity extends Activity {
                 File part = new File(to, f.getName() + ".p2part");
                 long before = done;
                 try (FileInputStream in = new FileInputStream(f); FileOutputStream out = new FileOutputStream(part)) {
-                    for (int got; (got = in.read(buffer)) > 0;) { out.write(buffer, 0, got); done += got; show(f); }
+                    for (int got; (got = in.read(buffer)) > 0;) { out.write(buffer, 0, got); done += got; progress(f); }
                     out.getFD().sync();
                     ok = true;
                 } catch (Exception e) { android.util.Log.e("p2", "import: " + f + ": " + e); }
@@ -191,16 +238,15 @@ public class ImportActivity extends Activity {
                 if (ok) f.delete(); else part.delete();
             }
             if (ok) { files++; done += size; } else failed++;
-            show(f);
+            progress(f);
         }
     }
     long shown;
-    void show(File current) {
+    void progress(File current) {
         long now = System.currentTimeMillis();
         if (now - shown < 200) return;
         shown = now;
-        final String line = String.format("Importing game files from Portal2: %.1f / %.1f GB\n%s",
-            done / 1e9, total / 1e9, current.getName());
+        final String line = String.format("Moving game files: %.1f / %.1f GB\n%s", done / 1e9, total / 1e9, current.getName());
         final int value = total > 0 ? (int) (done * 1000 / total) : 0;
         runOnUiThread(() -> { text.setText(line); bar.setProgress(value); });
     }
