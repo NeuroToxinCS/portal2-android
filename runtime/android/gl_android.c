@@ -235,12 +235,34 @@ static void (*es_buffer_sub_data)(GLenum, GLintptr, GLsizeiptr, const void *);
 static void *(*es_map_buffer_range)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
 static GLboolean (*es_unmap_buffer)(GLenum);
 static void es3_buffer_sub_data(GLenum t, GLintptr offset, GLsizeiptr size, const void *data) {
+    static int stats = -1; static unsigned long long seen, flagged, mapped, unmapped;
+    if (stats < 0) stats = getenv("P2_STREAM_STATS") != NULL;
+    if (stats && ++seen % 5000 == 0)
+        fprintf(stderr, "[stream-es] %llu glBufferSubData ES : drapeau %llu, projetés %llu, démappés %llu\n",
+                seen, flagged, mapped, unmapped);
     if (rt_ios_gl_unsync_next && size > 0) {
+        int first = rt_ios_gl_unsync_next == 2;
         rt_ios_gl_unsync_next = 0;
-        void *p = es_map_buffer_range(t, offset, size, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
+        ++flagged;
+        // Adreno : avec INVALIDATE_RANGE, chaque projection alloue puis libère un tampon
+        // intermédiaire (ioctl kgsl, munmap, copie ; ~9000 ajouts/s en jeu). La plage est
+        // entièrement réécrite de toute façon. P2_MAP_INVALIDATE=1 rétablit l'ancien drapeau.
+        static GLbitfield flags;
+        if (!flags) flags = GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT |
+                            (getenv("P2_MAP_INVALIDATE") ? GL_MAP_INVALIDATE_RANGE_BIT : 0);
+        // Premier ajout après glBufferData : invalider tout le tampon force un nouveau
+        // stockage (le GPU peut encore lire l'ancien contenu si gl4es n'a pas réalloué
+        // côté ES) ; les ajouts suivants restent sans invalidation.
+        void *p = es_map_buffer_range(t, offset, size, flags | (first ? GL_MAP_INVALIDATE_BUFFER_BIT : 0));
         if (p) {
+            ++mapped;
             memcpy(p, data, (size_t)size);
-            if (es_unmap_buffer(t)) return;
+            if (es_unmap_buffer(t)) { ++unmapped; return; }
+        } else if (stats) {
+            static int reported;
+            GLenum (*get_error)(void) = dlsym(gles, "glGetError");
+            if (reported++ < 5) fprintf(stderr, "[stream-es] glMapBufferRange(%#x, %ld, %ld) refusé : erreur %#x\n",
+                                        t, (long)offset, (long)size, get_error ? get_error() : 0);
         }
         // Projection refusée ou contenu perdu : chemin synchronisé (réécrit la plage).
     }

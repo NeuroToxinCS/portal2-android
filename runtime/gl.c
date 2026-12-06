@@ -875,11 +875,28 @@ static int stream_subdata(CPU *c, uint32_t target, uint32_t name, uint32_t offse
     // gl4es copie dans son double en mémoire puis appelle glBufferSubData d'ES,
     // que ios/gl_ios.m fait passer par une projection non synchronisée.
     {
+        // P2_STREAM_STATS=1 : pourquoi les ajouts passent (ou non) sans synchronisation.
+        static int stats = -1; static uint64_t why[7], calls;
+        if (stats < 0) stats = getenv("P2_STREAM_STATS") != NULL;
         Stream *st = stream_state(name, 0);
-        if (!st || !st->known || !size || !data || offset < st->written_end || (uint64_t)offset + size > st->size) return 0;
-        Mirror *m = find_mirror(current_share(), name, 0);
-        if (m && m->mapped) return 0;
-        rt_ios_gl_unsync_next = 1;
+        int reason = !st ? 1 : !st->known ? 2 : (!size || !data) ? 3 : offset < st->written_end ? 4
+                   : (uint64_t)offset + size > st->size ? 5 : 0;
+        Mirror *m = reason ? NULL : find_mirror(current_share(), name, 0);
+        if (!reason && m && m->mapped) reason = 6;
+        if (stats) {
+            ++why[reason];
+            if (++calls % 5000 == 0)
+                fprintf(stderr, "[stream] %llu ajouts : unsync %llu, sans état %llu, inconnu %llu, vide %llu, "
+                        "recouvrement %llu, débordement %llu, projeté %llu (dernier : off %u taille %u fin %u stockage %u)\n",
+                        (unsigned long long)calls, (unsigned long long)why[0], (unsigned long long)why[1],
+                        (unsigned long long)why[2], (unsigned long long)why[3], (unsigned long long)why[4],
+                        (unsigned long long)why[5], (unsigned long long)why[6], offset, size,
+                        st ? st->written_end : 0, st ? st->size : 0);
+        }
+        if (reason) return 0;
+        // 2 : premier ajout depuis glBufferData (rien de valide dans le stockage) ; le
+        // côté ES peut invalider tout le tampon (nouveau stockage, le GPU garde l'ancien).
+        rt_ios_gl_unsync_next = st->written_end == 0 ? 2 : 1;
         glBufferSubData(target, (GLintptr)offset, (GLsizeiptr)size, rt_span(c, data, size));
         rt_ios_gl_unsync_next = 0;
         st->written_end = offset + size;
