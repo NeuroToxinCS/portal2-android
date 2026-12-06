@@ -176,7 +176,9 @@ its console to `portal2-userdata/portal2/console.log`).
     as she drags on the floor. Believed to be one cause. Ruled out (each tested on the device, no change):
     `cpu_level` 2, `mat_hdr_level` 1/0, `P2_IOS_BGRA=0`, `P2_IOS_SRGB=0` (only darker),
     `mat_force_tonemap_scale 1`, an RGBA16->RGBA16F rewrite in gl.c (reverted), shader compile/link errors
-    and texture upload GL errors (none logged). Facts: on the switch the engine **does** upload full
+    and texture upload GL errors (none logged).
+    Game files ruled out (6 Dec): after a Steam "verify integrity", MD5 of all 3,654 files under the
+    tablet's `files/game` matched the Windows install exactly; console.log shows no missing-file or shader errors. Facts: on the switch the engine **does** upload full
     512x256 RGBA/UNSIGNED_SHORT `glTexSubImage2D` to the lightmap pages (textures 840, 842); the eye frame
     has ~80 additive draws with ordinary DXT textures. Compile flags for generated code are identical to
     iOS (`build_android.py` vs `build_ios.py`). Android converts 16-bit textures itself
