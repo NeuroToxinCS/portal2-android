@@ -220,6 +220,12 @@ its console to `portal2-userdata/portal2/console.log`).
     Caution: the sampling (every 7th texel, one channel) could miss a small brightened area; a full diff
     against the previous upload is still needed before calling it CPU-side. Upstream's docs say the iPhone
     gl4es path is also "too dark" and Metal fixes it, which points at the GL ES chain instead.
+    User observation 6 Dec: lightmapped world surfaces (walls) look right; **models** look dark (doors, the
+    moving breaker-room panel, GLaDOS's eye). Models are lit in the vertex/pixel shader from constants
+    (ambient cube, per-draw light list), not from lightmaps, so the prime suspect is now that shader path
+    on GL ES (light constants, bool/int "dynamic combo" constants through togl -> gl4es -> essl3.c),
+    not the CPU. Next: dump the shaders and constants of one dark-door draw (`P2_IOS_SHADER_DUMP` exists
+    only in debug builds; enable it for release, plus `P2_PASS_TRACE`).
     Ruled out 6 Dec: a missing sRGB encode on the default framebuffer (`P2_SRGB_STATS=1` counts draws to
     FBO 0 with GL_FRAMEBUFFER_SRGB on: 0 in 220,000 draws; `P2_SRGB_DEFAULT_FB=1` therefore changes nothing).
     Next: compare the engine's light-style values/scales (console, or a hook in the lifted code) with
