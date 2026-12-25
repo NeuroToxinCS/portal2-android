@@ -2,7 +2,7 @@ build/
 *.o
 __pycache__/
 config/local.json
-deps/
+/deps/
 build-log.txt
 *.apk
 *.idsig
