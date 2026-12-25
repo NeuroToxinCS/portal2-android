@@ -1,4 +1,4 @@
-# Portal 2 on Android (source-recomp 0.4.0)
+# Portal 2 on Android 0.1 (based on source-recomp 0.4.0)
 
 An unofficial Android (arm64) port of the project's native Portal 2 build, done by extending
 `kanapitsas/source-recomp` 0.4.0 with an Android platform layer. Personal use with your own copy of
@@ -88,7 +88,7 @@ NDK, a JDK or Android Studio, git, Python 3; your Portal 2 Steam install and the
 (`app_620/depot_661`), both set in `config/local.json` (`game_root`, `linux_root`); a phone with USB
 debugging on and ~15 GB free.
 
-## Build and run, in order (PowerShell, from `source-recomp-0.4.0`)
+## Build and run, in order (PowerShell, from the project folder)
 
 Run these one at a time and stop at the first error.
 
