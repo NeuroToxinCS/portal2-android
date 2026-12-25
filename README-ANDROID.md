@@ -1,9 +1,9 @@
-# Portal 2 on Android 0.1.1 (based on source-recomp 0.4.0)
+# Portal 2 on Android 0.1.2 (based on source-recomp 0.4.0)
 
 An unofficial Android (arm64) port of the project's native Portal 2 build, done by extending
 `kanapitsas/source-recomp` 0.4.0 with an Android platform layer. Personal use with your own copy of
 the game. Android port by Dr. Ali Toma, written with an AI coding agent (Anthropic's Claude) and debugged step by step with a Windows PC and a
-Galaxy Tab S8 Ultra, the only device tested so far. Not affiliated with Valve or with source-recomp's author.
+Galaxy Tab S8 Ultra, the main test device. Not affiliated with Valve or with source-recomp's author.
 
 ## Install (Windows PC)
 
@@ -30,7 +30,7 @@ it would contain Valve's game code. For the same reason, do not share the app yo
 
 **Steps**
 1. On the Releases page, download "Source code (zip)" and unpack it in a short folder, such as `C:\portal2`.
-2. If the setup asks for `android-dxvk-....zip`, take it from the release `android-0.1` and put it in that folder.
+2. If the setup asks for `android-dxvk-....zip`, take it from the Releases page and put it in that folder.
 3. Double-click `setup-android.cmd`. It asks before installing missing tools (Python, Git, Java, Android SDK).
 4. When it opens the Steam console, paste the command it shows (already copied) and press Enter.
 5. On the device, turn on USB debugging and connect it. The setup explains how, then installs the app and
@@ -38,18 +38,20 @@ it would contain Valve's game code. For the same reason, do not share the app yo
 
 The first build took about 35 minutes on the test PC and can take over an hour on a slower one. If something stops, fix
 what the message says and run it again: finished work is kept. `setup-android.cmd --check` only lists what
-is there and what is missing. To update, run the setup of the new version. **Uninstalling the app deletes
+is there and what is missing. To update, unpack the new version over the old folder and run the setup again: only what changed is built and
+copied. **Uninstalling the app deletes
 your saves.**
 
 ## Which devices work?
 
-**Only one has been played through: the Galaxy Tab S8 Ultra (Adreno 730).** A Galaxy S24 Ultra starts the game. The rest of this table is an expectation, from
+**Only one has been played through: the Galaxy Tab S8 Ultra (Adreno 730).** A Galaxy S24 Ultra runs the game too
+(26 Dec, short test). The rest of this table is an expectation, from
 the chips named in the bundled Turnip driver and what its makers say. None of that has been tried with this port.
 
 | GPU | Tested | Expectation |
 |---|---|---|
 | Adreno 730 | **Yes, works** | |
-| Adreno 750 (Galaxy S24 Ultra, Android 17) | Starts, menu correct at 3120x1440; no level played yet | |
+| Adreno 750 (Galaxy S24 Ultra, Android 17) | **Yes, short test**: starts, menus right at 3120x1440, controller found. Levels and speed not checked yet | |
 | Other Adreno 7xx (710, 720, 725, 735, 740...) | No | Best chance: same family as the tested one |
 | Adreno 6xx (610 to 690) | No | Should start; often slower, with less memory |
 | Adreno 8xx (810, 825, 829, 830, 840...) | No | Least certain: the driver's support is newer |
@@ -63,12 +65,12 @@ when Turnip starts but crashes or draws wrongly: see `P2_VK_DRIVER` in "Vulkan r
 the game gets, and what looks wrong. If it fails, attach `game.log`: with the device connected,
 `python tools/android_data.py log` saves it as `build/game/android/game.log`. Read it before posting, it can contain folder names from your PC.
 
-## Status (25 December 2026)
+## Status (26 December 2026)
 
 | | |
 |---|---|
 | Builds | **Yes.** NDK 30, API 29 (native ELF TLS; was 28), arm64-v8a. `libmain.so` ~285 MB stripped, APK ~306 MB with DXVK + Turnip. |
-| Installs and starts | **Yes**, on the Galaxy Tab S8 Ultra (Android 16). Not yet tried on the S24 Ultra. |
+| Installs and starts | **Yes**, on the Galaxy Tab S8 Ultra (Android 16) and the Galaxy S24 Ultra (Android 17). |
 | Gets to | **the end of the game**: the person testing finished all of Portal 2 on the Tab S8 Ultra (reported 24 Dec; not seen by the author). MP3 voices need the Miles plugins on the phone. |
 | Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17), buffer-upload stalls (18), black screen after Home (20), crash at quit (21). |
 | Renderer | **Direct3D 9 through DXVK on Vulkan (Turnip), default** since 6 Dec; OpenGL ES (togl -> gl4es) as fallback. See "Vulkan renderer". |
@@ -535,7 +537,7 @@ overhead (`rt_guest_poll`, TLS descriptor resolver, PLT, `rt_lookup`, `rt_dispat
 ## Your devices
 
 Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1, Adreno 730, Android 16): tested. Galaxy S24 Ultra (8 Gen 3,
-Adreno 750): not tried yet. Both are Adreno, hence candidates for Turnip later; both use 4 KiB pages.
+Adreno 750, Android 17): short test. Both are Adreno, hence candidates for Turnip later; both use 4 KiB pages.
 The runtime targets API 29 (Android 10) as a minimum; that does not limit newer phones. The manifest
 targets SDK 34 on purpose (believed: Android 16 stops honouring a locked orientation on large screens
 for apps targeting it; this game needs landscape; untested).

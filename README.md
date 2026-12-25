@@ -5,7 +5,7 @@ the game's Linux version is translated to C and compiled for ARM64: no emulator,
 
 ![Portal 2's main menu on a Galaxy Tab S8 Ultra](docs/images/android-menu.jpg)
 
-*The main menu on a Galaxy Tab S8 Ultra, the only device tested so far.*
+*The main menu on a Galaxy Tab S8 Ultra, the main test device.*
 
 **You must own Portal 2.** This repository has no game files and no Valve code, and there is no ready-made APK:
 it would contain Valve's game. The app you build is for you only, please don't share it.
@@ -19,8 +19,9 @@ it would contain Valve's game. The app you build is for you only, please don't s
   if the Android tools are missing) and an internet connection
 - A 64-bit Android 10 or newer device with 16 GB free, and a USB data cable
 - A **controller**: there are no touch controls yet
-- Preferably a **Snapdragon** device (Adreno GPU). Others use a slower OpenGL ES renderer, barely tested. Only an
-  Adreno 730 has been tried: see [which devices work](README-ANDROID.md#which-devices-work), and please report yours
+- Preferably a **Snapdragon** device (Adreno GPU). Others use a slower OpenGL ES renderer, barely tested. Only the
+  Galaxy Tab S8 Ultra and, briefly, the S24 Ultra have been tried: see
+  [which devices work](README-ANDROID.md#which-devices-work), and please report yours
 
 ## Install
 
@@ -42,7 +43,7 @@ All the details, settings and troubleshooting: **[README-ANDROID.md](README-ANDR
 | Single player | Finished from start to end on the test device (with an earlier build) |
 | Graphics | Direct3D 9 through DXVK on Vulkan, with the Turnip driver; OpenGL ES as fallback |
 | Speed (Tab S8 Ultra, a heavy scene) | 35 FPS at 2960x1848; 58-63 FPS with the scene at 1/2 to 3/5 resolution |
-| Picture options | Lower resolutions with an upscaler (GSR 1); "Sharp HUD" keeps text at full resolution |
+| Picture options | Lower resolutions with an upscaler (GSR 1); "Sharp HUD" keeps text at full resolution; FPS limit (60 by default) |
 | Controller, saves, voices and music | Work |
 | Game version | Portal 2's Linux release of 7 December 2026 |
 

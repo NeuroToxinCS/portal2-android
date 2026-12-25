@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pack the DXVK bundle (../third_party/android-dxvk) for a release download.
 
-    python tools/package_dxvk.py [--third-party DIR] [--ndk PATH] [--version 3.2-p1]
+    python tools/package_dxvk.py [--third-party DIR] [--ndk PATH] [--version 3.2-p2]
 
 Writes build/release/android-dxvk-<version>.zip and records its name and SHA-256 in
 android/dxvk/bundle.json, where tools/setup_android.py looks. Nothing is uploaded.
@@ -90,7 +90,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--third-party', type=Path, default=ROOT.parent / 'third_party')
     parser.add_argument('--ndk', type=Path)
-    parser.add_argument('--version', default='3.2-p1', help='DXVK version, then our package number')
+    parser.add_argument('--version', default='3.2-p2', help='DXVK version, then our package number')
     args = parser.parse_args()
     third = args.third_party.resolve()
     ndk = build_android.find_ndk(args.ndk)
