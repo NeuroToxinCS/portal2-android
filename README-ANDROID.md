@@ -12,12 +12,12 @@ Galaxy S24 Ultra.
 | Builds | **Yes.** NDK 30, API 29 (native ELF TLS; was 28), arm64-v8a. `libmain.so` ~285 MB stripped, APK ~306 MB with DXVK + Turnip. |
 | Installs and starts | **Yes**, on the Galaxy Tab S8 Ultra (Android 16). Not yet tried on the S24 Ultra. |
 | Gets to | **the end of the game**: the person testing finished all of Portal 2 on the Tab S8 Ultra (reported 24 Dec; not seen by the author). MP3 voices need the Miles plugins on the phone. |
-| Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17), buffer-upload stalls (18). |
+| Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17), buffer-upload stalls (18), black screen after Home (20), crash at quit (21). |
 | Renderer | **Direct3D 9 through DXVK on Vulkan (Turnip), default** since 6 Dec; OpenGL ES (togl -> gl4es) as fallback. See "Vulkan renderer". |
 | Lighting bug (19) | **Gone with DXVK** (GLaDOS eye, dark walls; reported by the person testing, 6 Dec). Still present on the OpenGL fallback. |
 | Performance | Native 2960x1848: GLaDOS wake-up scene 35 FPS (GPU-bound, thermally throttled); 3/5-1/2 resolution with GSR 1: 58-63. Gel no longer drops to ~10 FPS. See "Vulkan renderer". |
 | Sharp HUD | **Works** (25 Dec, off by default; button in the game's menus): HUD, menus and text at the full screen size over a smaller scene. Crosshair at its native size (smaller, expected); open portals, water and gel not checked yet. See "Render scale". |
-| Not done | touch controls, AA plan, FSR 1 option, CPU overhead work, frame generation, OpenGL fallback re-test, pause/resume. |
+| Not done | touch controls, CPU overhead work, FSR 1 option, frame generation, OpenGL fallback re-test, resume inside a level. |
 
 Everything marked "believed" below was reasoned from the source or the logs and not confirmed.
 
@@ -332,7 +332,7 @@ DXVK's `libdxvk_d3d9.so` (DXVK v3.2, built with the NDK, patched), loaded by
 A back buffer smaller than the screen is enlarged by Snapdragon GSR 1 (BSD-3, edge-direction
 variant, `android/dxvk/dxvk-android.patch`, `shaders/dxvk_present_frag_gsr.frag`) in DXVK's present
 blit; a multisampled back buffer is resolved first. The HUD is part of the game picture, so it is
-upscaled too, unless `P2_RENDER_SCALE` is set (next section). game.log: `Upscaler: GSR 1, WxH (N samples) -> WxH`
+upscaled too, unless Sharp HUD (the render scale, next section) is on. game.log: `Upscaler: GSR 1, WxH (N samples) -> WxH`
 (written when the filter or a size changes, not when only the sample count does).
 * env.txt: `P2_UPSCALER=gsr` (default) | `bilinear` | `split` (bilinear left, GSR right);
   `P2_UPSCALER_SHARPNESS=1.0..2.0` (default 2); `P2_UPSCALER_LIVE=<file>` holding
@@ -465,7 +465,7 @@ for apps targeting it; this game needs landscape; untested).
 
 This folder is a local git repository (no remote). Commits: upstream 0.4.0 (archive of upstream commit
 `0301551`), the Android port as received (`android-port-overlay (15).zip`), then fixes on top.
-`git diff HEAD~1` shows the latest fixes, `git diff <upstream commit>` every change made for Android.
+`git log` lists the fixes, `git diff <first commit>` shows every change made for Android.
 The 16 numbered `android-port-overlay*.zip` files in the parent folder are earlier port versions
 (numbered by download order, base name first); they were not imported.
 
@@ -477,14 +477,15 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
   the zips were not compared one by one.
 * **Believed, not confirmed**: troubleshooting 8 (env.txt / launch.args ignored), 10 (harmless log lines),
   the targetSdk 34 orientation reason, and why Roboto is not indexed (14).
-* **Untested** (the tester finished the game, but these were not checked specifically): pause/resume, controller reconnect mid-level, save/load across restarts, long sessions
-  (heat, memory), Bluetooth audio, settings persistence, the Galaxy S24 Ultra.
+* **Untested** (the tester finished the game, but these were not checked specifically): resume inside a level (the main menu works, 20), controller reconnect mid-level,
+  save/load across restarts, long sessions (heat, memory), Bluetooth audio, the Galaxy S24 Ultra. Of the
+  settings, only the resolution and Sharp HUD were checked to survive a restart.
 * **One menu freeze** (5 Dec, a build with extra controller logging) was seen once and not reproduced.
 * **Performance** (6 Dec, in play, after fix 18): 40-60 FPS on the Tab S8 Ultra at native 2960x1848,
   with a CPU-bound hitch every 20-30 s (cause not isolated). simpleperf (needs `adb shell setprop
   security.perf_harden 0`, until reboot; `simpleperf record --app com.p2recomp.portal2 -o /data/local/tmp/x.data`)
   shows guest-lock contention with the audio thread (`rt_guest_poll` ~12%, futex) and `rt_call_import`/
-  `rt_lookup` ~10%. Next, after bug 19: those two, then a lower render resolution. In-game `cpu_level`
+  `rt_lookup` ~10%. Not rechecked since the 25 Dec builds; current plan: "Vulkan renderer" > Next. In-game `cpu_level`
   was autodetected 0 (default 3); on the device it is currently 2 from testing.
   `P2_PROFILE` produced no file on Android in one try; not investigated.
 * **Crash or close when loading a save** (reported 5 Dec, log overwritten by later test runs): reproduce,
@@ -499,4 +500,4 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
   Options > Video also offers 3/4, 2/3, 3/5 and 1/2 of the screen, enlarged with GSR 1. For a sharp HUD
   with a smaller scene, see "Render scale".
 * **Steam** is the project's offline iOS stub: no achievements, cloud or multiplayer.
-* Sound, pause/resume, audio device changes: untested.
+* Sound was not checked specifically; audio device changes and resume inside a level: untested.
