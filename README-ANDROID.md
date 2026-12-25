@@ -1,4 +1,4 @@
-# Portal 2 on Android 0.1 (based on source-recomp 0.4.0)
+# Portal 2 on Android 0.1.1 (based on source-recomp 0.4.0)
 
 An unofficial Android (arm64) port of the project's native Portal 2 build, done by extending
 `kanapitsas/source-recomp` 0.4.0 with an Android platform layer. Personal use with your own copy of
@@ -30,7 +30,7 @@ it would contain Valve's game code. For the same reason, do not share the app yo
 
 **Steps**
 1. On the Releases page, download "Source code (zip)" and unpack it in a short folder, such as `C:\portal2`.
-2. If the setup asks for `android-dxvk-....zip`, take it from the same page and put it in that folder.
+2. If the setup asks for `android-dxvk-....zip`, take it from the release `android-0.1` and put it in that folder.
 3. Double-click `setup-android.cmd`. It asks before installing missing tools (Python, Git, Java, Android SDK).
 4. When it opens the Steam console, paste the command it shows (already copied) and press Enter.
 5. On the device, turn on USB debugging and connect it. The setup explains how, then installs the app and
