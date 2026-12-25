@@ -234,19 +234,32 @@ static void apply_upscaler(const char *name, const char *sharp) {
     fprintf(stderr, "upscaler: %s, sharpness %.2f\n", mode == 0 ? "bilinear" : mode == 1 ? "gsr" : "split", sharpness);
 }
 
-// Comparison aid: P2_UPSCALER_LIVE=<file> holding "<mode> [sharpness]", read
-// again whenever its content changes, while the game runs.
+// The HUD is drawn at the size of the screen, over the upscaled scene.
+// P2_HUD = native (default) or scaled (upscaled with the scene, as before).
+static void (*set_native_hud)(uint32_t);
+
+static void apply_native_hud(const char *name) {
+    if (!set_native_hud) return;
+    uint32_t native = !(name && (!strcasecmp(name, "scaled") || !strcasecmp(name, "off")));
+    set_native_hud(native);
+    fprintf(stderr, "hud: %s\n", native ? "native resolution" : "upscaled with the scene");
+}
+
+// Comparison aid: P2_UPSCALER_LIVE=<file> holding "<mode> [sharpness] [hud]",
+// read again whenever its content changes, while the game runs.
 static void *watch_upscaler(void *path) {
     char last[64] = "";
     for (;; sleep(1)) {
-        char line[64] = "", name[32] = "", sharp[16] = "";
+        char line[64] = "", name[32] = "", sharp[16] = "", hud[16] = "";
         FILE *f = fopen(path, "r");
         if (!f) continue;
         if (!fgets(line, sizeof(line), f)) line[0] = 0;
         fclose(f);
         if (!line[0] || !strcmp(line, last)) continue;
         strcpy(last, line);
-        if (sscanf(line, "%31s %15s", name, sharp) >= 1) apply_upscaler(name, sharp);
+        int words = sscanf(line, "%31s %15s %15s", name, sharp, hud);
+        if (words >= 1) apply_upscaler(name, sharp);
+        if (words >= 3) apply_native_hud(hud);
     }
     return NULL;
 }
@@ -255,6 +268,8 @@ static void init_upscaler(void *lib) {
     set_upscaler = (void (*)(uint32_t, float))dlsym(lib, "dxvk_android_set_upscaler");
     if (!set_upscaler) { fprintf(stderr, "upscaler: this libdxvk_d3d9.so has none\n"); return; }
     apply_upscaler(getenv("P2_UPSCALER"), getenv("P2_UPSCALER_SHARPNESS"));
+    set_native_hud = (void (*)(uint32_t))dlsym(lib, "dxvk_android_set_native_hud");
+    apply_native_hud(getenv("P2_HUD"));
     const char *live = getenv("P2_UPSCALER_LIVE");
     pthread_t thread;
     if (live && *live && !pthread_create(&thread, NULL, watch_upscaler, (void *)live)) pthread_detach(thread);

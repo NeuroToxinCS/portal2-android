@@ -1,19 +1,20 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..1dad381 100644
+index bbfaee0..0a1b105 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -20,6 +20,9 @@
+@@ -20,6 +20,10 @@
      Direct3D9ForceHybridEnumeration;
      Direct3DCreate9On12;
      Direct3DCreate9On12Ex;
 +    dxvk_android_set_vk_loader;
 +    dxvk_android_set_modes;
 +    dxvk_android_set_upscaler;
++    dxvk_android_set_native_hud;
  
    local:
      *;
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index 67577c5..292bdc6 100644
+index 67577c5..296ea0f 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
 @@ -15,6 +15,7 @@
@@ -24,7 +25,15 @@ index 67577c5..292bdc6 100644
  
  #include "../dxvk/dxvk_adapter.h"
  #include "../dxvk/dxvk_instance.h"
-@@ -52,7 +53,11 @@ namespace dxvk {
+@@ -26,6 +27,7 @@
+ 
+ #include <algorithm>
+ #include <cfloat>
++#include <cmath>
+ #ifdef MSC_VER
+ #pragma fenv_access (on)
+ #endif
+@@ -52,7 +54,11 @@ namespace dxvk {
      , m_shaderModules      ( new D3D9ShaderModuleSet )
      , m_stagingBuffer      ( dxvkDevice, StagingBufferSize )
      , m_stagingBufferFence ( new sync::Fence() )
@@ -36,7 +45,17 @@ index 67577c5..292bdc6 100644
      , m_isSWVP             ( (BehaviorFlags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) != 0 )
      , m_csThread           ( dxvkDevice, dxvkDevice->createContext() )
      , m_csChunk            ( AllocCsChunk() )
-@@ -1251,6 +1256,10 @@ namespace dxvk {
+@@ -991,6 +997,9 @@ namespace dxvk {
+     if (unlikely(src == nullptr || dst == nullptr))
+       return D3DERR_INVALIDCALL;
+ 
++    if (m_nativeHud.started && dst == m_nativeHud.backBuffer)
++      m_nativeHud.violated = true;
++
+     D3D9CommonTexture* srcTextureInfo = src->GetCommonTexture();
+     D3D9CommonTexture* dstTextureInfo = dst->GetCommonTexture();
+ 
+@@ -1251,12 +1260,19 @@ namespace dxvk {
            D3DTEXTUREFILTERTYPE Filter) {
      D3D9DeviceLock lock = LockDevice();
  
@@ -47,7 +66,26 @@ index 67577c5..292bdc6 100644
      D3D9Surface* dst = static_cast<D3D9Surface*>(pDestSurface);
      D3D9Surface* src = static_cast<D3D9Surface*>(pSourceSurface);
  
-@@ -1661,6 +1670,9 @@ namespace dxvk {
+     if (unlikely(src == nullptr || dst == nullptr))
+       return D3DERR_INVALIDCALL;
+ 
++    if (m_nativeHud.started && (src == m_nativeHud.backBuffer || dst == m_nativeHud.backBuffer))
++      m_nativeHud.violated = true;
++
+     D3D9CommonTexture* dstTextureInfo = dst->GetCommonTexture();
+     D3D9CommonTexture* srcTextureInfo = src->GetCommonTexture();
+ 
+@@ -1511,6 +1527,9 @@ namespace dxvk {
+     if (unlikely(dst == nullptr))
+       return D3DERR_INVALIDCALL;
+ 
++    if (m_nativeHud.started && dst == m_nativeHud.backBuffer)
++      m_nativeHud.violated = true;
++
+     D3D9CommonTexture* dstTextureInfo = dst->GetCommonTexture();
+ 
+     if (dstTextureInfo->IsNull())
+@@ -1661,6 +1680,9 @@ namespace dxvk {
            IDirect3DSurface9* pRenderTarget) {
      D3D9DeviceLock lock = LockDevice();
  
@@ -57,7 +95,18 @@ index 67577c5..292bdc6 100644
      if (unlikely(pRenderTarget == nullptr && RenderTargetIndex == 0))
        return D3DERR_INVALIDCALL;
  
-@@ -1924,6 +1936,9 @@ namespace dxvk {
+@@ -1734,6 +1756,10 @@ namespace dxvk {
+ 
+     m_state.renderTargets[RenderTargetIndex] = rt;
+ 
++    // The viewport is only scaled for the back buffer
++    if (unlikely(m_nativeHud.redirect))
++      m_dirty.set(D3D9DeviceDirtyFlag::ViewportScissor);
++
+     // Do a strong flush if the first render target is changed.
+     ConsiderFlush(RenderTargetIndex == 0
+       ? GpuFlushType::ImplicitStrongHint
+@@ -1924,6 +1950,9 @@ namespace dxvk {
        return D3D_OK;
  
      D3D9DeviceLock lock = LockDevice();
@@ -67,46 +116,330 @@ index 67577c5..292bdc6 100644
      BindFramebuffer();
  
      // D3DCLEAR_ZBUFFER and D3DCLEAR_STENCIL are invalid flags
-@@ -3053,6 +3068,9 @@ namespace dxvk {
+@@ -1978,6 +2007,13 @@ namespace dxvk {
+       depthAspectMask &= lookupFormatInfo(m_state.depthStencil->GetCommonTexture()->GetFormatMapping().Format)->aspectMask;
+     }
+ 
++    const bool hudRedirected = HudRedirected();
++
++    // Depth is not bound while the HUD is redirected, and
++    // clearing it here would only split the render pass.
++    if (hudRedirected)
++      depthAspectMask = 0;
++
+     auto ClearImageView = [this](
+       uint32_t                 alignment,
+       VkOffset3D               offset,
+@@ -2037,7 +2073,16 @@ namespace dxvk {
+         ClearImageView(alignment, offset, extent, m_state.depthStencil->GetDepthStencilView(true), depthAspectMask, clearValueDepth);
+ 
+       // Clear render targets if we need to.
+-      if (Flags & D3DCLEAR_TARGET) {
++      if ((Flags & D3DCLEAR_TARGET) && hudRedirected) {
++        const int32_t x1 = std::lround(float(offset.x) * m_nativeHud.scaleX);
++        const int32_t y1 = std::lround(float(offset.y) * m_nativeHud.scaleY);
++        const int32_t x2 = std::lround(float(offset.x + int32_t(extent.width))  * m_nativeHud.scaleX);
++        const int32_t y2 = std::lround(float(offset.y + int32_t(extent.height)) * m_nativeHud.scaleY);
++
++        ClearImageView(alignment, VkOffset3D { x1, y1, 0 },
++          VkExtent3D { uint32_t(x2 - x1), uint32_t(y2 - y1), 1u },
++          m_nativeHud.target->GetRenderTargetView(srgb), VK_IMAGE_ASPECT_COLOR_BIT, clearValueColor);
++      } else if (Flags & D3DCLEAR_TARGET) {
+         for (uint32_t rt = 0u; rt < m_state.renderTargets.size(); rt++) {
+           if (!HasRenderTargetBound(rt))
+             continue;
+@@ -3053,6 +3098,11 @@ namespace dxvk {
      if (unlikely(!PrimitiveCount))
        return D3D_OK;
  
++    TrackNativeHudDraw();
++
 +    if (unlikely(D3D9DrawLog::active))
 +      D3D9DrawLog::draw("DrawPrimitive", PrimitiveCount, m_state);
 +
      bool dynamicSysmemVBOs = false;
  
      uint32_t firstIndex     = 0;
-@@ -3105,6 +3123,9 @@ namespace dxvk {
+@@ -3105,6 +3155,11 @@ namespace dxvk {
      if (unlikely(!PrimitiveCount || !NumVertices))
        return D3D_OK;
  
++    TrackNativeHudDraw();
++
 +    if (unlikely(D3D9DrawLog::active))
 +      D3D9DrawLog::draw("DrawIndexedPrimitive", PrimitiveCount, m_state);
 +
      bool dynamicSysmemVBOs = false;
      bool dynamicSysmemIBO = false;
  
-@@ -3169,6 +3190,9 @@ namespace dxvk {
+@@ -3169,6 +3224,11 @@ namespace dxvk {
      if (unlikely(!PrimitiveCount))
        return D3D_OK;
  
++    TrackNativeHudDraw();
++
 +    if (unlikely(D3D9DrawLog::active))
 +      D3D9DrawLog::draw("DrawPrimitiveUP", PrimitiveCount, m_state);
 +
      PrepareDraw(PrimitiveType, false, false);
  
      uint32_t vertexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
-@@ -3223,6 +3247,9 @@ namespace dxvk {
+@@ -3223,6 +3283,11 @@ namespace dxvk {
      if (unlikely(!PrimitiveCount || !NumVertices))
        return D3D_OK;
  
++    TrackNativeHudDraw();
++
 +    if (unlikely(D3D9DrawLog::active))
 +      D3D9DrawLog::draw("DrawIndexedPrimitiveUP", PrimitiveCount, m_state);
 +
      PrepareDraw(PrimitiveType, false, false);
  
      uint32_t vertexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
+@@ -6652,6 +6717,97 @@ namespace dxvk {
+   }
+ 
+ 
++  void D3D9DeviceEx::StartNativeHud() {
++    m_nativeHud.started = true;
++
++    if (m_nativeHud.cleanFrames < D3D9NativeHud::CleanFrames)
++      return;
++
++    m_nativeHud.redirect = true;
++    m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
++    m_dirty.set(D3D9DeviceDirtyFlag::ViewportScissor);
++
++    if (unlikely(D3D9DrawLog::active))
++      D3D9DrawLog::event("native HUD starts");
++
++    // Upscale the finished scene. Same path as a present, but
++    // without gamma and cursor, which the real present applies.
++    EmitCs([
++      cBlitter = m_nativeHud.blitter,
++      cDstView = m_nativeHud.target->GetRenderTargetView(false),
++      cSrcView = m_nativeHud.backBuffer->GetCommonTexture()->GetSampleView(false)
++    ] (DxvkContext* ctx) {
++      for (const auto& image : { cDstView->image(), cSrcView->image() }) {
++        if (image->info().colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
++          DxvkImageUsageInfo usage = { };
++          usage.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++          ctx->ensureImageCompatibility(image, usage);
++        }
++      }
++
++      auto contextObjects = ctx->beginExternalRendering();
++
++      cBlitter->present(contextObjects, nullptr, VkClearColorValue(),
++        cDstView, VkRect2D(), cSrcView, VkRect2D());
++
++      cDstView->image()->trackLayout(cDstView->imageSubresources(),
++        cDstView->image()->info().layout);
++    });
++  }
++
++
++  void D3D9DeviceEx::BeginNativeHudFrame(
++          D3D9Surface*              backBuffer,
++          D3D9Surface*              target,
++    const Rc<DxvkSwapchainBlitter>& blitter) {
++    m_nativeHud.backBuffer = backBuffer;
++    m_nativeHud.target     = target;
++    m_nativeHud.blitter    = blitter;
++    m_nativeHud.started    = false;
++    m_nativeHud.redirect   = false;
++    m_nativeHud.violated   = false;
++
++    if (backBuffer != nullptr) {
++      const VkExtent2D src = backBuffer->GetSurfaceExtent();
++      const VkExtent2D dst = target->GetSurfaceExtent();
++
++      m_nativeHud.scaleX = float(dst.width)  / float(src.width);
++      m_nativeHud.scaleY = float(dst.height) / float(src.height);
++    } else {
++      m_nativeHud.cleanFrames = 0u;
++    }
++  }
++
++
++  bool D3D9DeviceEx::FinishNativeHudFrame() {
++    const bool redirect = m_nativeHud.redirect;
++
++    if (m_nativeHud.started) {
++      const bool wasOn = m_nativeHud.cleanFrames >= D3D9NativeHud::CleanFrames;
++
++      if (m_nativeHud.violated)
++        m_nativeHud.cleanFrames = 0u;
++      else if (!wasOn)
++        m_nativeHud.cleanFrames += 1u;
++
++      const bool isOn = m_nativeHud.cleanFrames >= D3D9NativeHud::CleanFrames;
++
++      if (isOn != wasOn && m_nativeHud.logCount++ < 40u)
++        Logger::info(isOn ? "Native HUD: on" : "Native HUD: off, scene work after the HUD started");
++    }
++
++    if (redirect) {
++      m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
++      m_dirty.set(D3D9DeviceDirtyFlag::ViewportScissor);
++    }
++
++    m_nativeHud.started  = false;
++    m_nativeHud.redirect = false;
++    m_nativeHud.violated = false;
++    return redirect;
++  }
++
++
+   void D3D9DeviceEx::BindFramebuffer() {
+     m_dirty.clr(D3D9DeviceDirtyFlag::Framebuffer);
+ 
+@@ -6659,6 +6815,17 @@ namespace dxvk {
+ 
+     bool srgb = m_state.renderStates[D3DRS_SRGBWRITEENABLE];
+ 
++    if (HudRedirected()) {
++      attachments.color[0].view = m_nativeHud.target->GetRenderTargetView(srgb);
++
++      EmitCs([
++        cAttachments = std::move(attachments)
++      ] (DxvkContext* ctx) mutable {
++        ctx->bindRenderTargets(std::move(cAttachments), 0u);
++      });
++      return;
++    }
++
+     // The extents and sample counts of all render targets need to match.
+     // There's a few exceptions for mismatching extents of depth stencil surfaces:
+     //   - It is allowed to be larger than RT0.
+@@ -6854,6 +7021,26 @@ namespace dxvk {
+         VkExtent2D { vp.Width,      vp.Height     }};
+     }
+ 
++    if (HudRedirected()) {
++      const float sx = m_nativeHud.scaleX;
++      const float sy = m_nativeHud.scaleY;
++
++      state.viewport.x      *= sx;
++      state.viewport.width  *= sx;
++      state.viewport.y      *= sy;
++      state.viewport.height *= sy;
++
++      const float x1 = float(state.scissor.offset.x) * sx;
++      const float y1 = float(state.scissor.offset.y) * sy;
++      const float x2 = float(state.scissor.offset.x + int32_t(state.scissor.extent.width))  * sx;
++      const float y2 = float(state.scissor.offset.y + int32_t(state.scissor.extent.height)) * sy;
++
++      state.scissor.offset = { int32_t(std::lround(x1)), int32_t(std::lround(y1)) };
++      state.scissor.extent = {
++        uint32_t(int32_t(std::lround(x2)) - state.scissor.offset.x),
++        uint32_t(int32_t(std::lround(y2)) - state.scissor.offset.y) };
++    }
++
+     EmitCs([
+       cViewport = state
+     ] (DxvkContext* ctx) {
+diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
+index ce62183..f94cc74 100644
+--- a/src/d3d9/d3d9_device.h
++++ b/src/d3d9/d3d9_device.h
+@@ -1,9 +1,11 @@
+ #pragma once
+ 
++#include "../dxvk/dxvk_swapchain_blitter.h"
+ #include "../dxvk/dxvk_device.h"
+ #include "../dxvk/dxvk_cs.h"
+ #include "../dxvk/dxvk_staging.h"
+ 
++#include "d3d9_vertex_declaration.h"
+ #include "d3d9_include.h"
+ #include "d3d9_cursor.h"
+ #include "d3d9_format.h"
+@@ -209,6 +211,35 @@ namespace dxvk {
+     uint16_t instanced = 0;
+   };
+ 
++  /**
++   * \brief HUD at the size of the screen (source-recomp)
++   *
++   * When the back buffer is smaller than the screen, the scene is upscaled
++   * as soon as the game starts drawing its HUD, and the HUD is drawn on top
++   * of the result with a scaled viewport. Source draws all of its 2D (VGUI)
++   * last, with 36-byte vertices, blending and no depth test.
++   *
++   * If depth- or stencil-tested draws or copies of the back buffer follow the first HUD
++   * draw, the frame does not have that shape: the redirection stays off
++   * until CleanFrames frames in a row had it.
++   */
++  struct D3D9NativeHud {
++    static constexpr uint32_t VertexStride = 36u;
++    static constexpr uint32_t CleanFrames  = 30u;
++
++    D3D9Surface*              backBuffer  = nullptr;  ///< Null: feature off for this frame
++    D3D9Surface*              target      = nullptr;  ///< Owned by the swap chain
++    Rc<DxvkSwapchainBlitter>  blitter     = nullptr;
++    float                     scaleX      = 1.0f;
++    float                     scaleY      = 1.0f;
++    bool                      started     = false;    ///< First HUD draw seen
++    bool                      redirect    = false;    ///< Drawing to target
++    bool                      violated    = false;    ///< Scene work after the HUD
++    uint32_t                  cleanFrames = 0u;
++    uint32_t                  logCount    = 0u;
++  };
++
++
+   class D3D9DeviceEx final : public ComObjectClamp<IDirect3DDevice9Ex> {
+     constexpr static uint32_t DefaultFrameLatency = 3;
+     constexpr static uint32_t MaxFrameLatency     = 20;
+@@ -959,6 +990,38 @@ namespace dxvk {
+ 
+     void BindFramebuffer();
+ 
++    // source-recomp: HUD at the size of the screen (see D3D9NativeHud)
++    bool HudRedirected() const {
++      return m_nativeHud.redirect
++          && m_state.renderTargets[0].ptr() == m_nativeHud.backBuffer;
++    }
++
++    void TrackNativeHudDraw() {
++      if (likely(m_nativeHud.backBuffer == nullptr
++       || m_state.renderTargets[0].ptr() != m_nativeHud.backBuffer))
++        return;
++
++      // The target has no depth-stencil buffer
++      const bool depthTest = m_state.renderStates[D3DRS_ZENABLE] != 0
++                          || m_state.renderStates[D3DRS_STENCILENABLE] != 0;
++
++      if (m_nativeHud.started)
++        m_nativeHud.violated |= depthTest;
++      else if (!depthTest && m_state.renderStates[D3DRS_ALPHABLENDENABLE]
++       && m_state.vertexDecl->GetSize(0) == D3D9NativeHud::VertexStride
++       && !m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasPositionT))
++        StartNativeHud();
++    }
++
++    void StartNativeHud();
++
++    void BeginNativeHudFrame(
++            D3D9Surface*              backBuffer,
++            D3D9Surface*              target,
++      const Rc<DxvkSwapchainBlitter>& blitter);
++
++    bool FinishNativeHudFrame();
++
+     void BindViewportAndScissor();
+ 
+     inline bool IsNVDepthBoundsTestEnabled () {
+@@ -1603,6 +1666,9 @@ namespace dxvk {
+ 
+     Com<D3D9Surface, false>         m_autoDepthStencil;
+ 
++    // Declared before the swap chain, whose destructor still uses it
++    D3D9NativeHud                   m_nativeHud;
++
+     Com<D3D9SwapChainEx, false>     m_implicitSwapchain;
+     std::vector<Com<D3D9SwapChainEx, false>> m_groupHeads;
+ 
 diff --git a/src/d3d9/d3d9_drawlog.h b/src/d3d9/d3d9_drawlog.h
 new file mode 100644
 index 0000000..656a958
@@ -211,7 +544,7 @@ index 0000000..656a958
 +
 +}
 diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
-index 452f131..6b5f44c 100644
+index 452f131..f32ace8 100644
 --- a/src/d3d9/d3d9_swapchain.cpp
 +++ b/src/d3d9/d3d9_swapchain.cpp
 @@ -1,3 +1,4 @@
@@ -219,17 +552,167 @@ index 452f131..6b5f44c 100644
  #include "d3d9_swapchain.h"
  #include "d3d9_surface.h"
  #include "d3d9_monitor.h"
-@@ -125,6 +126,8 @@ namespace dxvk {
+@@ -125,6 +126,11 @@ namespace dxvk {
      if (m_backBuffers.empty())
        return D3D_OK;
  
 +    D3D9DrawLog::present(m_backBuffers[0].ptr());
 +
++    m_presentHudTarget = m_parent->m_implicitSwapchain.ptr() == this
++      && m_parent->FinishNativeHudFrame() && m_hudTarget != nullptr;
++
      uint32_t presentInterval = m_presentParams.PresentationInterval;
  
      // This is not true directly in d3d9 to to timing differences that don't matter for us.
+@@ -857,6 +863,10 @@ namespace dxvk {
+     Rc<DxvkImage> swapImage = m_backBuffers[0]->GetCommonTexture()->GetImage();
+     Rc<DxvkImageView> swapImageView = m_backBuffers[0]->GetCommonTexture()->GetSampleView(false);
+ 
++    // The scene is already upscaled, with the HUD on top
++    if (m_presentHudTarget)
++      swapImageView = m_hudTarget->GetCommonTexture()->GetSampleView(false);
++
+     // Presentation semaphores and WSI swap chain image
+     PresenterSync sync = { };
+     Rc<DxvkImage> backBuffer;
+@@ -868,6 +878,9 @@ namespace dxvk {
+         {  int32_t(m_srcRect.left),                    int32_t(m_srcRect.top)                    },
+         { uint32_t(m_srcRect.right - m_srcRect.left), uint32_t(m_srcRect.bottom - m_srcRect.top) } };
+ 
++      if (m_presentHudTarget)
++        srcRect = { { 0, 0 }, m_hudTarget->GetSurfaceExtent() };
++
+       VkRect2D dstRect = {
+         {  int32_t(m_dstRect.left),                    int32_t(m_dstRect.top)                    },
+         { uint32_t(m_dstRect.right - m_dstRect.left), uint32_t(m_dstRect.bottom - m_dstRect.top) } };
+@@ -946,6 +959,84 @@ namespace dxvk {
+       m_backBuffers[i]->Swap(m_backBuffers[i - 1].ptr());
+ 
+     m_parent->m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
++
++    if (m_parent->m_implicitSwapchain.ptr() == this)
++      PrepareNativeHud();
++  }
++
++
++  static std::atomic<bool> s_nativeHud = { true };
++
++
++  void D3D9SwapChainEx::PrepareNativeHud() {
++    m_presentHudTarget = false;
++
++    D3D9Surface* backBuffer = m_backBuffers[0].ptr();
++
++    const VkExtent2D src = backBuffer->GetSurfaceExtent();
++    const VkExtent2D dst = m_swapchainExtent;
++
++    const bool enable = s_nativeHud.load() && !m_partialCopy
++      && dst.width > src.width && dst.height > src.height
++      && m_srcRect.left == 0 && uint32_t(m_srcRect.right)  == src.width
++      && m_srcRect.top  == 0 && uint32_t(m_srcRect.bottom) == src.height;
++
++    if (!enable) {
++      DestroyNativeHud();
++      return;
++    }
++
++    const auto* backBufferDesc = backBuffer->GetCommonTexture()->Desc();
++
++    if (m_hudTarget != nullptr
++     && (m_hudTarget->GetSurfaceExtent() != dst
++      || m_hudTarget->GetCommonTexture()->Desc()->Format != backBufferDesc->Format))
++      DestroyNativeHud();
++
++    if (m_hudTarget == nullptr) {
++      D3D9_COMMON_TEXTURE_DESC desc = *backBufferDesc;
++      desc.Width              = dst.width;
++      desc.Height             = dst.height;
++      desc.MultiSample        = D3DMULTISAMPLE_NONE;
++      desc.MultisampleQuality = 0;
++
++      try {
++        m_hudTarget = new D3D9Surface(m_parent, &desc,
++          m_parent->IsD3DCompatibile(D3DCompatibility::D3D9Ex), this, nullptr);
++        m_parent->IncrementLosableCounter();
++      } catch (const DxvkError& e) {
++        Logger::err(str::format("Native HUD: disabled, ", e.message()));
++        s_nativeHud.store(false);
++        return;
++      }
++
++      if (m_hudBlitter == nullptr)
++        m_hudBlitter = new DxvkSwapchainBlitter(m_device);
++
++      m_parent->EmitCs([
++        cImage = m_hudTarget->GetCommonTexture()->GetImage()
++      ] (DxvkContext* ctx) {
++        ctx->initImage(cImage, VK_IMAGE_LAYOUT_UNDEFINED);
++      });
++    }
++
++    m_parent->BeginNativeHudFrame(backBuffer, m_hudTarget.ptr(), m_hudBlitter);
++  }
++
++
++  void D3D9SwapChainEx::DestroyNativeHud() {
++    if (m_parent->m_nativeHud.backBuffer != nullptr
++     && m_parent->m_nativeHud.target == m_hudTarget.ptr()) {
++      m_parent->FinishNativeHudFrame();
++      m_parent->BeginNativeHudFrame(nullptr, nullptr, nullptr);
++    }
++
++    m_presentHudTarget = false;
++
++    if (m_hudTarget != nullptr) {
++      m_hudTarget->ClearContainer();
++      m_hudTarget = nullptr;
++    }
+   }
+ 
+ 
+@@ -976,6 +1067,8 @@ namespace dxvk {
+ 
+ 
+   void D3D9SwapChainEx::DestroyBackBuffers() {
++    DestroyNativeHud();
++
+     for (auto& backBuffer : m_backBuffers)
+       backBuffer->ClearContainer();
+ 
+@@ -1492,3 +1585,12 @@ namespace dxvk {
+   }
+ 
+ }
++
++
++#ifdef __ANDROID__
++// source-recomp Android: 1 = HUD drawn at the size of the screen (default), 0 = with the scene
++extern "C" __attribute__((visibility("default")))
++void dxvk_android_set_native_hud(uint32_t enable) {
++  dxvk::s_nativeHud.store(enable != 0u);
++}
++#endif
+diff --git a/src/d3d9/d3d9_swapchain.h b/src/d3d9/d3d9_swapchain.h
+index 330b211..7062a3b 100644
+--- a/src/d3d9/d3d9_swapchain.h
++++ b/src/d3d9/d3d9_swapchain.h
+@@ -162,6 +162,14 @@ namespace dxvk {
+     D3D9WindowContext*        m_wctx = nullptr;
+ 
+     std::vector<Com<D3D9Surface, false>> m_backBuffers;
++
++    // source-recomp: HUD at the size of the screen (see D3D9NativeHud)
++    Rc<DxvkSwapchainBlitter>  m_hudBlitter;
++    Com<D3D9Surface, false>   m_hudTarget;
++    bool                      m_presentHudTarget = false;
++
++    void PrepareNativeHud();
++    void DestroyNativeHud();
+     
+     RECT                      m_srcRect;
+     RECT                      m_dstRect;
 diff --git a/src/dxvk/dxvk_swapchain_blitter.cpp b/src/dxvk/dxvk_swapchain_blitter.cpp
-index 9de9003..079b98a 100644
+index 9de9003..2e02069 100644
 --- a/src/dxvk/dxvk_swapchain_blitter.cpp
 +++ b/src/dxvk/dxvk_swapchain_blitter.cpp
 @@ -4,12 +4,16 @@
@@ -250,7 +733,7 @@ index 9de9003..079b98a 100644
    DxvkSwapchainBlitter::DxvkSwapchainBlitter(const Rc<DxvkDevice>& device)
    : m_device(device),
      m_blitLayout(createBlitPipelineLayout()),
-@@ -68,6 +72,18 @@ namespace dxvk {
+@@ -68,9 +72,24 @@ namespace dxvk {
      else
        destroyHudImage();
  
@@ -268,8 +751,14 @@ index 9de9003..079b98a 100644
 +
      VkImageLayout renderLayout = dstView->getLayout();
  
++    // The destination may be a regular image rather than a swap chain image (native
++    // HUD): wait for the previous frame's reads, and make it available for rendering.
      VkImageMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
-@@ -109,7 +125,7 @@ namespace dxvk {
++    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+     barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+     barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+     barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+@@ -109,7 +128,7 @@ namespace dxvk {
      ctx->cmdBeginRendering(DxvkCmdBuffer::ExecBuffer, &renderInfo);
  
      performDraw(ctx, dstView, dstRect,
@@ -278,7 +767,16 @@ index 9de9003..079b98a 100644
  
      if (!composite) {
        if (hud)
-@@ -238,13 +254,23 @@ namespace dxvk {
+@@ -124,7 +143,7 @@ namespace dxvk {
+     barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+     barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+     barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+-    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT;
++    barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+     barrier.dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+     barrier.oldLayout = renderLayout;
+     barrier.newLayout = dstView->image()->info().layout;
+@@ -238,13 +257,23 @@ namespace dxvk {
    }
  
  
@@ -303,7 +801,7 @@ index 9de9003..079b98a 100644
      VkColorSpaceKHR dstColorSpace = dstView->image()->info().colorSpace;
      VkColorSpaceKHR srcColorSpace = srcView->image()->info().colorSpace;
  
-@@ -292,10 +318,11 @@ namespace dxvk {
+@@ -292,10 +321,11 @@ namespace dxvk {
      key.srcIsSrgb = srcView->formatInfo()->flags.test(DxvkFormatFlag::ColorSpaceSrgb);
      key.dstSpace = dstColorSpace;
      key.dstFormat = dstView->info().format;
@@ -316,7 +814,7 @@ index 9de9003..079b98a 100644
  
      VkPipeline pipeline = getBlitPipeline(key);
  
-@@ -341,6 +368,7 @@ namespace dxvk {
+@@ -341,6 +371,7 @@ namespace dxvk {
      args.cursorExtent = m_cursorRect.extent;
      args.samplerGamma = m_samplerGamma->getDescriptor().samplerIndex;
      args.samplerCursor = cursorSampler;
@@ -324,7 +822,7 @@ index 9de9003..079b98a 100644
  
      ctx->cmdBindPipeline(DxvkCmdBuffer::ExecBuffer,
        VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
-@@ -493,6 +521,146 @@ namespace dxvk {
+@@ -493,6 +524,146 @@ namespace dxvk {
    }
  
  
@@ -471,7 +969,7 @@ index 9de9003..079b98a 100644
    void DxvkSwapchainBlitter::renderCursor(
      const Rc<DxvkCommandList>&        ctx,
      const Rc<DxvkImageView>&          dstView) {
-@@ -714,7 +882,7 @@ namespace dxvk {
+@@ -714,7 +885,7 @@ namespace dxvk {
      const DxvkSwapchainPipelineKey&   key) {
      auto vk = m_device->vkd();
  
@@ -480,7 +978,7 @@ index 9de9003..079b98a 100644
        { 0, offsetof(SpecConstants, sampleCount),    sizeof(VkSampleCountFlagBits) },
        { 1, offsetof(SpecConstants, gammaBound),     sizeof(VkBool32) },
        { 2, offsetof(SpecConstants, srcSpace),       sizeof(VkColorSpaceKHR) },
-@@ -723,6 +891,7 @@ namespace dxvk {
+@@ -723,6 +894,7 @@ namespace dxvk {
        { 5, offsetof(SpecConstants, dstIsSrgb),      sizeof(VkBool32) },
        { 6, offsetof(SpecConstants, compositeHud),   sizeof(VkBool32) },
        { 7, offsetof(SpecConstants, compositeCursor),sizeof(VkBool32) },
@@ -488,7 +986,7 @@ index 9de9003..079b98a 100644
      }};
  
      SpecConstants specConstants = { };
-@@ -734,6 +903,7 @@ namespace dxvk {
+@@ -734,6 +906,7 @@ namespace dxvk {
      specConstants.dstIsSrgb = lookupFormatInfo(key.dstFormat)->flags.test(DxvkFormatFlag::ColorSpaceSrgb);
      specConstants.compositeCursor = key.compositeCursor;
      specConstants.compositeHud = key.compositeHud;
@@ -496,7 +994,7 @@ index 9de9003..079b98a 100644
  
      // Avoid redundant color space conversions if color spaces
      // and images properties match and we don't do a resolve
-@@ -752,7 +922,9 @@ namespace dxvk {
+@@ -752,7 +925,9 @@ namespace dxvk {
      util::DxvkBuiltInGraphicsState state = { };
      state.vs = util::DxvkBuiltInShaderStage(dxvk_present_vert, nullptr);
  
@@ -507,7 +1005,7 @@ index 9de9003..079b98a 100644
        state.fs = key.needsBlit
          ? util::DxvkBuiltInShaderStage(dxvk_present_frag_blit, &specInfo)
          : util::DxvkBuiltInShaderStage(dxvk_present_frag, &specInfo);
-@@ -855,3 +1027,13 @@ namespace dxvk {
+@@ -855,3 +1030,13 @@ namespace dxvk {
    }
  
  }
