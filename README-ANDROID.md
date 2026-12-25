@@ -16,6 +16,7 @@ Galaxy S24 Ultra.
 | Renderer | **Direct3D 9 through DXVK on Vulkan (Turnip), default** since 6 Dec; OpenGL ES (togl -> gl4es) as fallback. See "Vulkan renderer". |
 | Lighting bug (19) | **Gone with DXVK** (GLaDOS eye, dark walls; reported by the person testing, 6 Dec). Still present on the OpenGL fallback. |
 | Performance | Native 2960x1848: GLaDOS wake-up scene 35 FPS (GPU-bound, thermally throttled); 3/5-1/2 resolution with GSR 1: 58-63. Gel no longer drops to ~10 FPS. See "Vulkan renderer". |
+| Sharp HUD | **Works** with `P2_RENDER_SCALE` (25 Dec, off by default): HUD, menus and text at the full screen size over a smaller scene. Crosshair half size; open portals, water and gel not checked yet. See "Render scale". |
 | Not done | touch controls, AA plan, FSR 1 option, CPU overhead work, frame generation, OpenGL fallback re-test, pause/resume. |
 
 Everything marked "believed" below was reasoned from the source or the logs and not confirmed.
@@ -320,16 +321,17 @@ DXVK's `libdxvk_d3d9.so` (DXVK v3.2, built with the NDK, patched), loaded by
   main game thread ~50% of a core, DXVK threads 3-7%: **GPU-bound**. The GPU runs hot (79-80 C) and is
   thermally capped: 818 MHz top, cap seen at 492-734 MHz.
 * Not tested yet: the OpenGL fallback with this build, custom driver zips, Half-Life 2.
-  custom driver zips, Half-Life 2.
 
 **Upscaling (GSR 1, 25 Dec)**
 A back buffer smaller than the screen is enlarged by Snapdragon GSR 1 (BSD-3, edge-direction
 variant, `android/dxvk/dxvk-android.patch`, `shaders/dxvk_present_frag_gsr.frag`) in DXVK's present
 blit; a multisampled back buffer is resolved first. The HUD is part of the game picture, so it is
-upscaled too. game.log: `Upscaler: GSR 1, WxH (N samples) -> WxH`.
+upscaled too, unless `P2_RENDER_SCALE` is set (next section). game.log: `Upscaler: GSR 1, WxH (N samples) -> WxH`
+(written when the filter or a size changes, not when only the sample count does).
 * env.txt: `P2_UPSCALER=gsr` (default) | `bilinear` | `split` (bilinear left, GSR right);
-  `P2_UPSCALER_SHARPNESS=1.0..2.0` (default 2); `P2_UPSCALER_LIVE=<file>` holding one of those
-  words, re-read every second, to compare while playing.
+  `P2_UPSCALER_SHARPNESS=1.0..2.0` (default 2); `P2_UPSCALER_LIVE=<file>` holding
+  `<mode> [sharpness] [native|scaled]` (the last word is `P2_HUD`), re-read every second, to compare
+  while playing.
 * Resolution: Options > Video. With Vulkan the saved value (`update/cfg/video.txt`) is now used at
   launch; before, the port always forced the screen size.
 
@@ -348,6 +350,59 @@ and the GPU clock varies with temperature, so read a few FPS as noise. Cost per 
 about 16 M GPU cycles (60 FPS would need ~960 MHz; 818 is the top and it is not held). The GPU
 starts at 791 MHz and throttles to 421-640 within seconds. At 1/2 the main thread fills the frame
 (CPU-bound). Quality: GSR gives clean edges where the plain blit is blocky; it adds no detail.
+
+**Render scale: sharp HUD over a smaller scene (25 Dec, off by default)**
+Portal 2 has one resolution for everything, so below native its letters are made for the small size and
+then enlarged. `P2_RENDER_SCALE=0.5` in env.txt (0.25 to 0.99) separates the two:
+1. The game starts at the screen size (the saved resolution is ignored) and lays out its HUD, menus and
+   fonts for it.
+2. DXVK gives every render target and depth buffer of the back buffer's size a smaller image
+   (`D3D9RenderScale`, `d3d9_common_texture.h`) and scales viewports, scissors, clears and copies.
+3. At the first HUD draw of a frame, the scene is enlarged with GSR 1 into a screen-sized image with its
+   own stencil buffer, the HUD is drawn there, and that image is presented (`D3D9NativeHud`, `d3d9_device.h`).
+
+The HUD is recognised by its draws: back buffer bound, 36-byte vertices, blending, no depth test. VGUI
+masks overlapping windows with stencil (GREATEREQUAL), hence the stencil buffer. If depth-tested draws or
+copies of the back buffer follow, the frame has another shape: the HUD goes back to being enlarged with
+the scene until 30 frames in a row are clean (seen on an early screen at startup).
+* game.log: `render scale: 0.50`, `Native HUD: ready, back buffer 2960x1848, scene 1480x924, ...`, `Native HUD: on`.
+  `Native HUD: off` or `not a HUD draw` lines say why it is not used.
+* Checked by screenshot on the Tab S8 Ultra at 0.5: main menu, loading screen, pause menu, subtitles, and
+  five saves. Text is clearly sharper than with GSR; the scene looks the same as at 1480x924.
+* **Crosshair and net_graph are half size**: they have a fixed size in pixels, as on a PC at this resolution.
+* **Not checked**: open portals, water, gel, videos, long play. Effects that use pixel positions (vPos) could
+  be misplaced, since DXVK does not convert those. Locking or uploading to a scaled surface is refused
+  (game.log: `Not supported with a render scale`); not seen so far.
+* The game may save the full resolution in video.txt; after removing `P2_RENDER_SCALE`, check Options > Video.
+
+`P2_HUD=native` without a render scale only does step 3. The letters are still made for the small size, and
+the text is **softer** than with GSR: not recommended, off by default.
+
+Speed (GLaDOS save, 2x MSAA, seconds 6-26):
+
+| | FPS | GPU clock |
+|---|---|---|
+| `P2_RENDER_SCALE=0.5` | 66.3 / 63.4 | 678 / 687 MHz |
+| 1480x924, HUD enlarged with GSR | 54.6 / 54.7 | 492 / 492 MHz |
+| Same session, `P2_HUD=native` | 65.3 / 63.2 | 762 / 734 MHz |
+| Same session, `P2_HUD=scaled` | 66.8 / 67.2 | 653 / 687 MHz |
+
+The first two rows are **not a fair comparison**: the GPU stayed at 492 MHz in both 1480x924 runs, at a lower
+temperature (63 against 79 C), for an unknown reason. The last two alternated within one session: the
+separate HUD costs about 3 FPS there. By clock x busy / FPS (few samples, rough) the render scale needs about
+5-10% more GPU work per frame than 1480x924.
+
+Tried and dropped: the engine's own `mat_viewportscale` (needs `sv_cheats 1`) also gives a sharp HUD at
+native, but enlarges the scene without GSR and measured 57-59 FPS against 68 at 1480x924 in the one
+comparable pair. The interface library's screen size function has a built-in override
+(`vguimatsurface.so`, 0x73650), but its drawing code ignores it.
+
+**MSAA (25 Dec)**, 1972x1232 with GSR, same save, one run each, seconds 6-36: off 66 FPS, 2x 58, 4x 46. 2x is
+the recommended setting; 4x was hard to tell from it. The first seconds after a change stutter (believed:
+pipelines rebuilt for the new sample count).
+
+**Draw log**: with `P2_DRAWLOG=<file>` in env.txt, creating that file while the game runs writes the next
+frame's render target changes, copies, clears and draws to game.log (`drawlog:`) and removes the file.
 
 **Gel (paint blobs) frame rate (25 Dec)**
 Flowing gel dropped to ~10 FPS. Profiled with simpleperf: ~64% of the main thread was in one
@@ -370,9 +425,10 @@ overhead (`rt_guest_poll`, TLS descriptor resolver, PLT, `rt_lookup`, `rt_dispat
 1. CPU: reduce the port overhead above, then look at the translated code.
 2. A 40 FPS lock, then optionally frame generation from finished frames (40 x 3 = 120 Hz); cost on
    this GPU unknown, adds input delay.
-3. AA: keep MSAA if it is cheap under Turnip GMEM; otherwise CMAA 2 or SMAA 1x before the upscaler.
+3. Render scale: check open portals, water and gel; scale the crosshair; then a launcher or menu setting and
+   perhaps on by default. AA: 2x MSAA is enough (measured above); SMAA was dropped, it softens what GSR gets.
 4. Cheap GPU measurements: Turnip `TU_DEBUG=gmem` vs `sysmem`, `P2_D3D9_VENDOR_ID=5143`,
-   `r_portal_stencil_depth 1`, MSAA off/2x/4x.
+   `r_portal_stencil_depth 1`; and why the GPU sometimes stays at 492 MHz while cool.
 5. FSR 1 as an option. Temporal upscalers need motion vectors the game does not produce (they could
    perhaps be rebuilt from draw calls in DXVK: a large experiment).
 6. Later: a BC (DXT) decoder only for drivers without BC (not needed on this tablet).
@@ -420,6 +476,7 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
 * **No touch controls** (the iOS ones are UIKit): SDL turns touches into mouse clicks; use a gamepad or
   keyboard and mouse.
 * **Resolution**: OpenGL renders at the native screen size (2960x1848 on the tablet). With DXVK,
-  Options > Video also offers 3/4, 2/3, 3/5 and 1/2 of the screen, enlarged with GSR 1.
+  Options > Video also offers 3/4, 2/3, 3/5 and 1/2 of the screen, enlarged with GSR 1. For a sharp HUD
+  with a smaller scene, see "Render scale".
 * **Steam** is the project's offline iOS stub: no achievements, cloud or multiplayer.
 * Sound, pause/resume, audio device changes: untested.
