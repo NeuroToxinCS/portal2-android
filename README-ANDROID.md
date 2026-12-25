@@ -43,13 +43,14 @@ your saves.**
 
 ## Which devices work?
 
-**Only one has been tested: the Galaxy Tab S8 Ultra (Adreno 730).** The rest of this table is an expectation, from
-the chips named in the bundled Turnip driver and what its makers say. None of it has been tried with this port.
+**Only one has been played through: the Galaxy Tab S8 Ultra (Adreno 730).** A Galaxy S24 Ultra starts the game. The rest of this table is an expectation, from
+the chips named in the bundled Turnip driver and what its makers say. None of that has been tried with this port.
 
 | GPU | Tested | Expectation |
 |---|---|---|
 | Adreno 730 | **Yes, works** | |
-| Other Adreno 7xx (710, 720, 725, 735, 740, 750...) | No | Best chance: same family as the tested one |
+| Adreno 750 (Galaxy S24 Ultra, Android 17) | Starts, menu correct at 3120x1440; no level played yet | |
+| Other Adreno 7xx (710, 720, 725, 735, 740...) | No | Best chance: same family as the tested one |
 | Adreno 6xx (610 to 690) | No | Should start; often slower, with less memory |
 | Adreno 8xx (810, 825, 829, 830, 840...) | No | Least certain: the driver's support is newer |
 | Adreno 5xx and older | No | Not supported by Turnip: OpenGL ES renderer at best |
@@ -366,6 +367,11 @@ DXVK's `libdxvk_d3d9.so` (DXVK v3.2, built with the NDK, patched), loaded by
   its full size (SDL reports 640x480 for the window on Android).
 * The bridge releases the guest gate around Present (DXVK waits there for the frame-latency fence and
   vsync); DXVK's device lock is forced on (`D3DCREATE_MULTITHREADED`). Most levels went 15-17 -> 30-40 FPS.
+
+* Phones (portrait panel, landscape game): with the identity transform every present returns
+  `VK_SUBOPTIMAL_KHR`, and DXVK rebuilt the swapchain 60 times a second (S24 Ultra, 26 Dec; versions 0.1 and
+  0.1.1). `Presenter::filterSuboptimal` keeps the swapchain unless the window size changed. The tablet has a
+  landscape panel and never showed it.
 
 **Building it** (DXVK and friends live outside the repo, in `..\third_party`; only needed to change DXVK, the setup downloads it built):
 1. DXVK v3.2 source (github.com/doitsujin/dxvk, with submodules), `git apply`

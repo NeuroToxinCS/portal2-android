@@ -1266,6 +1266,120 @@ index 330b211..8e59fe3 100644
      
      RECT                      m_srcRect;
      RECT                      m_dstRect;
+diff --git a/src/dxvk/dxvk_presenter.cpp b/src/dxvk/dxvk_presenter.cpp
+index efb0e41..f21e319 100644
+--- a/src/dxvk/dxvk_presenter.cpp
++++ b/src/dxvk/dxvk_presenter.cpp
+@@ -104,9 +104,9 @@ namespace dxvk {
+ 
+       waitForSwapchainFence(sync);
+ 
+-      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
++      m_acquireStatus = filterSuboptimal(m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
+         m_swapchain, std::numeric_limits<uint64_t>::max(),
+-        sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
++        sync.acquire, VK_NULL_HANDLE, &m_imageIndex));
+     }
+ 
+     // This is a normal occurence, but may be useful for
+@@ -128,9 +128,9 @@ namespace dxvk {
+ 
+       PresenterSync sync = m_semaphores.at(m_frameIndex);
+ 
+-      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
++      m_acquireStatus = filterSuboptimal(m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
+         m_swapchain, std::numeric_limits<uint64_t>::max(),
+-        sync.acquire, VK_NULL_HANDLE, &m_imageIndex);
++        sync.acquire, VK_NULL_HANDLE, &m_imageIndex));
+ 
+       if (m_acquireStatus < 0) {
+         Logger::info(str::format("Presenter: Got ", m_acquireStatus, " from fresh swapchain"));
+@@ -289,8 +289,8 @@ namespace dxvk {
+     if (latencyFrameId)
+       setLatencyMarker(latencyFrameId, VK_LATENCY_MARKER_PRESENT_START_NV);
+ 
+-    VkResult status = m_vkd->vkQueuePresentKHR(
+-      m_device->queues().graphics.queueHandle, &info);
++    VkResult status = filterSuboptimal(m_vkd->vkQueuePresentKHR(
++      m_device->queues().graphics.queueHandle, &info));
+ 
+     if (latencyFrameId)
+       setLatencyMarker(latencyFrameId, VK_LATENCY_MARKER_PRESENT_END_NV);
+@@ -340,9 +340,9 @@ namespace dxvk {
+       PresenterSync& nextSync = m_semaphores.at(m_frameIndex);
+       waitForSwapchainFence(nextSync);
+ 
+-      m_acquireStatus = m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
++      m_acquireStatus = filterSuboptimal(m_vkd->vkAcquireNextImageKHR(m_vkd->device(),
+         m_swapchain, std::numeric_limits<uint64_t>::max(),
+-        nextSync.acquire, VK_NULL_HANDLE, &m_imageIndex);
++        nextSync.acquire, VK_NULL_HANDLE, &m_imageIndex));
+     }
+ 
+     // Recreate the swapchain on the next acquire, even if we get suboptimal.
+@@ -657,6 +657,29 @@ namespace dxvk {
+   }
+ 
+ 
++  VkResult Presenter::filterSuboptimal(VkResult status) {
++#ifdef __ANDROID__
++    // The panel of a phone is portrait: with a landscape window and the identity
++    // transform every single acquire and present returns SUBOPTIMAL (the system
++    // compositor rotates the image). A new swapchain would be no better, so keep
++    // this one unless the window has another size. Checked now and then only.
++    if (status == VK_SUBOPTIMAL_KHR) {
++      if (!(m_suboptimalCount++ % 30u)) {
++        VkSurfaceCapabilitiesKHR caps = { };
++
++        if (m_vki->vkGetPhysicalDeviceSurfaceCapabilitiesKHR(m_device->adapter()->handle(), m_surface, &caps)
++         || caps.currentExtent.width != m_surfaceExtent.width
++         || caps.currentExtent.height != m_surfaceExtent.height)
++          return status;
++      }
++
++      return VK_SUCCESS;
++    }
++#endif
++    return status;
++  }
++
++
+   void Presenter::updateSwapChain() {
+     if (m_dirtySurface || m_dirtySwapchain) {
+       destroySwapchain();
+@@ -724,6 +747,9 @@ namespace dxvk {
+     if (!imageExtent.width || !imageExtent.height)
+       return VK_NOT_READY;
+ 
++    m_surfaceExtent = caps.surfaceCapabilities.currentExtent;
++    m_suboptimalCount = 0u;
++
+     // Select format based on swap chain properties
+     if ((status = getSupportedFormats(formats)))
+       return status;
+diff --git a/src/dxvk/dxvk_presenter.h b/src/dxvk/dxvk_presenter.h
+index 008e4c3..29688a8 100644
+--- a/src/dxvk/dxvk_presenter.h
++++ b/src/dxvk/dxvk_presenter.h
+@@ -382,6 +382,9 @@ namespace dxvk {
+     bool                        m_dirtySwapchain = false;
+     bool                        m_dirtySurface = false;
+ 
++    VkExtent2D                  m_surfaceExtent = { };
++    uint32_t                    m_suboptimalCount = 0u;
++
+     bool                        m_hasPresentId = false;
+     bool                        m_hasPresentWait = false;
+     bool                        m_hasSwapchainMaintenance1 = false;
+@@ -441,6 +444,8 @@ namespace dxvk {
+ 
+     void updateSwapChain();
+ 
++    VkResult filterSuboptimal(VkResult status);
++
+     VkResult recreateSwapChain();
+ 
+     VkResult createSwapChain();
 diff --git a/src/dxvk/dxvk_swapchain_blitter.cpp b/src/dxvk/dxvk_swapchain_blitter.cpp
 index 9de9003..2e02069 100644
 --- a/src/dxvk/dxvk_swapchain_blitter.cpp
