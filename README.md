@@ -440,6 +440,11 @@ profiles.
   interface metadata generates the Steam bridge.
 - Touch controls inspired by
   [MacNativeGames](https://github.com/ly05010419/MacNativeGames) (MIT).
+- Android port: [DXVK](https://github.com/doitsujin/dxvk) (zlib) by Philip Rebohle
+  and contributors, modified; [libadrenotools](https://github.com/bylaws/libadrenotools)
+  (BSD-2-Clause) by Billy Laws; [Mesa](https://mesa3d.org)'s Turnip driver, built by
+  [StevenMXZ](https://github.com/StevenMXZ/Adreno-Tools-Drivers); Snapdragon Game Super
+  Resolution 1 (BSD-3-Clause) by Qualcomm; [OpenAL Soft](https://openal-soft.org) (LGPL).
 
 Built in October and November 2026 by Raphaël Kanapitsas, with AI coding agents
 (Anthropic's Claude Code and OpenAI's Codex) writing most of the code under

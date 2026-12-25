@@ -2,8 +2,8 @@
 
 An unofficial Android (arm64) port of the project's native Portal 2 build, done by extending
 `kanapitsas/source-recomp` 0.4.0 with an Android platform layer. Personal use with your own copy of
-the game. Written and debugged step by step with a Windows PC, a Galaxy Tab S8 Ultra and, later, a
-Galaxy S24 Ultra.
+the game. Written with an AI coding agent (Anthropic's Claude) and debugged step by step with a Windows PC and a
+Galaxy Tab S8 Ultra, the only device tested so far. Not affiliated with Valve or with source-recomp's author.
 
 ## Install (Windows PC)
 
@@ -20,8 +20,8 @@ it would contain Valve's game code. For the same reason, do not share the app yo
   which is slower and barely tested. Only a Galaxy Tab S8 Ultra has been tested so far.
 
 **Steps**
-1. Download this project (Code > Download ZIP) and unpack it in a short folder, such as `C:\portal2`.
-2. If the setup asks for `android-dxvk-....zip`, take it from the Releases page and put it in that folder.
+1. On the Releases page, download "Source code (zip)" and unpack it in a short folder, such as `C:\portal2`.
+2. If the setup asks for `android-dxvk-....zip`, take it from the same page and put it in that folder.
 3. Double-click `setup-android.cmd`. It asks before installing missing tools (Python, Git, Java, Android SDK).
 4. When it opens the Steam console, paste the command it shows (already copied) and press Enter.
 5. On the device, turn on USB debugging and connect it. The setup explains how, then installs the app and
@@ -50,7 +50,8 @@ Everything marked "believed" below was reasoned from the source or the logs and 
 
 **Portal 2 release (25 Dec):** built for Valve's Linux release of 7 December 2026 (Steam console:
 `download_depot 620 661 6767451192724244061`); `gameprep.py` and `build_android.py` stop on any other
-one. The base is still upstream 0.4.0, plus the pieces of upstream main listed in commit 877ab06.
+one. The base is still upstream 0.4.0, plus some pieces of upstream main
+(listed in the commit "Portal 2's Linux release of 7 December 2026").
 On the Tab S8 Ultra it starts, loads saves made with the older release (sp_a1_wakeup, sp_a2_intro),
 saves and loads again, and quits cleanly. Not tested: a full playthrough.
 The app, `linux/` and `prep/` must come from the same release: update all three together.
@@ -225,11 +226,11 @@ its console to `portal2-userdata/portal2/console.log`).
     to dynamic buffers through `glMapBufferRange(UNSYNCHRONIZED)` in `es3_buffer_sub_data`
     (runtime/android/gl_android.c). With `GL_MAP_INVALIDATE_RANGE_BIT` the Adreno driver allocated a staging
     copy per call (simpleperf: ~half the frame). Without any invalidation the image corrupted progressively.
-    Fix (commit eec414c): no per-write invalidation, `GL_MAP_INVALIDATE_BUFFER_BIT` on the first append after
+    Fix: no per-write invalidation, `GL_MAP_INVALIDATE_BUFFER_BIT` on the first append after
     each `glBufferData` (`rt_ios_gl_unsync_next == 2`). 20 -> 40-60 FPS, clean image (confirmed by the user).
     `P2_MAP_INVALIDATE=1` restores the old flag; `P2_STREAM_STATS=1` logs `[stream]`/`[stream-es]` counters;
     `P2_GL_STREAM_UNSYNC=0` disables the unsynchronized path (not yet tried for bug 19).
-    Then API 28 -> 29 (commit e353c0b): emulated TLS (`__emutls_get_address`) was hot in profiles.
+    Then API 28 -> 29: emulated TLS (`__emutls_get_address`) was hot in profiles.
 
 19. **Lighting bug: gone with the DXVK renderer (6 Dec, reported by the tester); still open on the OpenGL fallback** (6 Dec). Symptoms: GLaDOS's yellow eye is black; Wheatley's breaker-room switch
     (sp_a1_wakeup) changes nothing on screen; some textures dark; white particles/splashes under GLaDOS
@@ -336,7 +337,7 @@ DXVK's `libdxvk_d3d9.so` (DXVK v3.2, built with the NDK, patched), loaded by
 * The bridge releases the guest gate around Present (DXVK waits there for the frame-latency fence and
   vsync); DXVK's device lock is forced on (`D3DCREATE_MULTITHREADED`). Most levels went 15-17 -> 30-40 FPS.
 
-**Building it** (DXVK and friends live outside the repo, in `..\third_party`, see its README.md):
+**Building it** (DXVK and friends live outside the repo, in `..\third_party`; only needed to change DXVK, the setup downloads it built):
 1. DXVK v3.2 source (github.com/doitsujin/dxvk, with submodules), `git apply`
    `android/dxvk/dxvk-android.patch`. Meson (`pip install --user meson`), ninja. No glslangValidator
    needed: `android/dxvk/glslang_wrap.py` stands in with the NDK's glslc (no `-O`: glslc's optimizer
@@ -501,18 +502,13 @@ for apps targeting it; this game needs landscape; untested).
 
 ## Repository and history
 
-This folder is a local git repository (no remote). Commits: upstream 0.4.0 (archive of upstream commit
-`0301551`), the Android port as received (`android-port-overlay (15).zip`), then fixes on top.
-`git log` lists the fixes, `git diff <first commit>` shows every change made for Android.
-The 16 numbered `android-port-overlay*.zip` files in the parent folder are earlier port versions
-(numbered by download order, base name first); they were not imported.
+Based on source-recomp 0.4.0 (upstream commit `0301551`). The first Android commit is the port as it stood
+on 5 December 2026, then one commit per fix: `git log` lists them, `git diff 0301551` shows every change.
 
 ## Not documented / not verified yet
 
 * **Exact tool versions**: NDK 30 and API 29 are known; JDK, CMake and build-tools versions used for the
   first working build are not recorded (`android_apk.py` found build-tools 36.0.0, platform android-37).
-* **Earlier port history**: why each overlay version changed is only in the Claude chats used to write it;
-  the zips were not compared one by one.
 * **Believed, not confirmed**: troubleshooting 8 (env.txt / launch.args ignored), 10 (harmless log lines),
   the targetSdk 34 orientation reason, and why Roboto is not indexed (14).
 * **Untested** (the tester finished the game, but these were not checked specifically): resume inside a level (the main menu works, 20), controller reconnect mid-level,
@@ -528,7 +524,7 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
   `P2_PROFILE` produced no file on Android in one try; not investigated.
 * **Crash or close when loading a save** (reported 5 Dec, log overwritten by later test runs): reproduce,
   then `python tools/android_data.py crash`.
-* `README.md`, `STATUS.md` and the project `CLAUDE.md` still describe Mac/iOS only and do not point here.
+* `STATUS.md` and the project `CLAUDE.md` still describe Mac/iOS only.
 
 ## Known gaps
 
