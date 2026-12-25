@@ -18,6 +18,7 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <jni.h>
 #include <limits.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -260,5 +261,15 @@ int main(int argc, char **argv) {
     rt_android_display_init();
     int result = p2_main(count, arguments);
     fprintf(stderr, "[android] p2_main a rendu %d\n", result);
-    return result;
+    // The runtime cannot start twice in one process: close the activity, then end the
+    // process (the system frees everything). Without the first, Android may start it again.
+    JNIEnv *env = SDL_AndroidGetJNIEnv();
+    jobject activity = env ? SDL_AndroidGetActivity() : NULL;
+    if (activity) {
+        jmethodID finish = (*env)->GetMethodID(env, (*env)->GetObjectClass(env, activity), "finishAndRemoveTask", "()V");
+        if (finish) (*env)->CallVoidMethod(env, activity, finish);
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        usleep(300000);
+    }
+    _exit(result);
 }

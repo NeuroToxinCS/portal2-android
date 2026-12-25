@@ -130,6 +130,10 @@ int main(int argc, char **argv) {
     fprintf(stderr, "entering recompiled %s main at %#x\n", program_name, entry);
     int result = (int32_t)rt_invoke(&cpu, entry, args, 3);
     fprintf(stderr, "%s main returned %d\n", program_name, result);
+#ifndef __ANDROID__
+    // On Android a native thread (audio, SDL) is still attached here and rt_destroy
+    // aborts; android/main_android.c ends the process instead.
     rt_destroy();
+#endif
     return result;
 }
