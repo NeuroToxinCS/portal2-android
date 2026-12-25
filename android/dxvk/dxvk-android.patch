@@ -13,10 +13,18 @@ index bbfaee0..1dad381 100644
    local:
      *;
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index 67577c5..6ee3123 100644
+index 67577c5..292bdc6 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
-@@ -52,7 +52,11 @@ namespace dxvk {
+@@ -15,6 +15,7 @@
+ #include "d3d9_monitor.h"
+ #include "d3d9_names.h"
+ #include "d3d9_format_helpers.h"
++#include "d3d9_drawlog.h"
+ 
+ #include "../dxvk/dxvk_adapter.h"
+ #include "../dxvk/dxvk_instance.h"
+@@ -52,7 +53,11 @@ namespace dxvk {
      , m_shaderModules      ( new D3D9ShaderModuleSet )
      , m_stagingBuffer      ( dxvkDevice, StagingBufferSize )
      , m_stagingBufferFence ( new sync::Fence() )
@@ -28,6 +36,198 @@ index 67577c5..6ee3123 100644
      , m_isSWVP             ( (BehaviorFlags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) != 0 )
      , m_csThread           ( dxvkDevice, dxvkDevice->createContext() )
      , m_csChunk            ( AllocCsChunk() )
+@@ -1251,6 +1256,10 @@ namespace dxvk {
+           D3DTEXTUREFILTERTYPE Filter) {
+     D3D9DeviceLock lock = LockDevice();
+ 
++    if (unlikely(D3D9DrawLog::active))
++      D3D9DrawLog::event(str::format("StretchRect ", D3D9DrawLog::surface(pSourceSurface), " [", D3D9DrawLog::rect(pSourceRect),
++        "] -> ", D3D9DrawLog::surface(pDestSurface), " [", D3D9DrawLog::rect(pDestRect), "] filter=", uint32_t(Filter)));
++
+     D3D9Surface* dst = static_cast<D3D9Surface*>(pDestSurface);
+     D3D9Surface* src = static_cast<D3D9Surface*>(pSourceSurface);
+ 
+@@ -1661,6 +1670,9 @@ namespace dxvk {
+           IDirect3DSurface9* pRenderTarget) {
+     D3D9DeviceLock lock = LockDevice();
+ 
++    if (unlikely(D3D9DrawLog::active))
++      D3D9DrawLog::event(str::format("SetRenderTarget ", RenderTargetIndex, " ", D3D9DrawLog::surface(pRenderTarget)));
++
+     if (unlikely(pRenderTarget == nullptr && RenderTargetIndex == 0))
+       return D3DERR_INVALIDCALL;
+ 
+@@ -1924,6 +1936,9 @@ namespace dxvk {
+       return D3D_OK;
+ 
+     D3D9DeviceLock lock = LockDevice();
++
++    if (unlikely(D3D9DrawLog::active))
++      D3D9DrawLog::event(str::format("Clear flags=", Flags));
+     BindFramebuffer();
+ 
+     // D3DCLEAR_ZBUFFER and D3DCLEAR_STENCIL are invalid flags
+@@ -3053,6 +3068,9 @@ namespace dxvk {
+     if (unlikely(!PrimitiveCount))
+       return D3D_OK;
+ 
++    if (unlikely(D3D9DrawLog::active))
++      D3D9DrawLog::draw("DrawPrimitive", PrimitiveCount, m_state);
++
+     bool dynamicSysmemVBOs = false;
+ 
+     uint32_t firstIndex     = 0;
+@@ -3105,6 +3123,9 @@ namespace dxvk {
+     if (unlikely(!PrimitiveCount || !NumVertices))
+       return D3D_OK;
+ 
++    if (unlikely(D3D9DrawLog::active))
++      D3D9DrawLog::draw("DrawIndexedPrimitive", PrimitiveCount, m_state);
++
+     bool dynamicSysmemVBOs = false;
+     bool dynamicSysmemIBO = false;
+ 
+@@ -3169,6 +3190,9 @@ namespace dxvk {
+     if (unlikely(!PrimitiveCount))
+       return D3D_OK;
+ 
++    if (unlikely(D3D9DrawLog::active))
++      D3D9DrawLog::draw("DrawPrimitiveUP", PrimitiveCount, m_state);
++
+     PrepareDraw(PrimitiveType, false, false);
+ 
+     uint32_t vertexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
+@@ -3223,6 +3247,9 @@ namespace dxvk {
+     if (unlikely(!PrimitiveCount || !NumVertices))
+       return D3D_OK;
+ 
++    if (unlikely(D3D9DrawLog::active))
++      D3D9DrawLog::draw("DrawIndexedPrimitiveUP", PrimitiveCount, m_state);
++
+     PrepareDraw(PrimitiveType, false, false);
+ 
+     uint32_t vertexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
+diff --git a/src/d3d9/d3d9_drawlog.h b/src/d3d9/d3d9_drawlog.h
+new file mode 100644
+index 0000000..656a958
+--- /dev/null
++++ b/src/d3d9/d3d9_drawlog.h
+@@ -0,0 +1,97 @@
++#pragma once
++
++// source-recomp: one-frame draw log, used to find where the game starts drawing
++// its HUD. P2_DRAWLOG=<file>: when that file appears, the next whole frame's
++// render target changes, copies, clears and draws are written to the log, then
++// the file is removed. Unset: one predictable branch per call.
++
++#include "d3d9_state.h"
++#include "d3d9_surface.h"
++#include "d3d9_texture.h"
++#include "d3d9_vertex_declaration.h"
++
++#include <cstdio>
++
++namespace dxvk {
++
++  struct D3D9DrawLog {
++    static inline bool     active  = false;
++    static inline uint32_t index   = 0;
++    static inline uint32_t frames  = 0;
++
++    static const std::string& trigger() {
++      static const std::string path = env::getEnvVar("P2_DRAWLOG");
++      return path;
++    }
++
++    static std::string surface(IDirect3DSurface9* s) {
++      if (!s)
++        return "none";
++
++      D3DSURFACE_DESC d = { };
++      s->GetDesc(&d);
++      return str::format(static_cast<void*>(s), ":", d.Width, "x", d.Height,
++        "/f", uint32_t(d.Format), "/s", uint32_t(d.MultiSampleType));
++    }
++
++    static std::string rect(const RECT* r) {
++      if (!r)
++        return "full";
++
++      return str::format(r->left, ",", r->top, ",", r->right, ",", r->bottom);
++    }
++
++    // Called once per presented frame.
++    static void present(IDirect3DSurface9* backBuffer) {
++      if (likely(trigger().empty()))
++        return;
++
++      if (active) {
++        Logger::info(str::format("drawlog: end, ", index, " events, backbuffer ", surface(backBuffer)));
++        active = false;
++        return;
++      }
++
++      if (++frames % 15)
++        return;
++
++      if (std::remove(trigger().c_str()) == 0) {
++        active = true;
++        index  = 0;
++        Logger::info(str::format("drawlog: begin, backbuffer ", surface(backBuffer)));
++      }
++    }
++
++    static void event(const std::string& text) {
++      Logger::info(str::format("drawlog: ", index++, " ", text));
++    }
++
++    template<typename State>
++    static void draw(const char* kind, uint32_t primitives, const State& state) {
++      std::string tex = "none";
++
++      if (state.textures[0]) {
++        const auto* desc = GetCommonTexture(state.textures[0])->Desc();
++        tex = str::format(static_cast<void*>(state.textures[0]), ":", desc->Width, "x", desc->Height);
++      }
++
++      const auto& vp = state.viewport;
++
++      event(str::format(kind, " n=", primitives,
++        " rt=", surface(state.renderTargets[0].ptr()),
++        " ds=", state.depthStencil != nullptr ? 1 : 0,
++        " vp=", vp.X, ",", vp.Y, ",", vp.Width, "x", vp.Height,
++        " posT=", state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasPositionT) ? 1 : 0,
++        " stride=", state.vertexDecl->GetSize(0),
++        " vs=", static_cast<const void*>(state.vertexShader.ptr()),
++        " ps=", static_cast<const void*>(state.pixelShader.ptr()),
++        " z=", uint32_t(state.renderStates[D3DRS_ZENABLE]),
++        " zw=", uint32_t(state.renderStates[D3DRS_ZWRITEENABLE]),
++        " blend=", uint32_t(state.renderStates[D3DRS_ALPHABLENDENABLE]),
++        " sc=", uint32_t(state.renderStates[D3DRS_SCISSORTESTENABLE]),
++        " srgb=", uint32_t(state.renderStates[D3DRS_SRGBWRITEENABLE]),
++        " tex0=", tex));
++    }
++  };
++
++}
+diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
+index 452f131..6b5f44c 100644
+--- a/src/d3d9/d3d9_swapchain.cpp
++++ b/src/d3d9/d3d9_swapchain.cpp
+@@ -1,3 +1,4 @@
++#include "d3d9_drawlog.h"
+ #include "d3d9_swapchain.h"
+ #include "d3d9_surface.h"
+ #include "d3d9_monitor.h"
+@@ -125,6 +126,8 @@ namespace dxvk {
+     if (m_backBuffers.empty())
+       return D3D_OK;
+ 
++    D3D9DrawLog::present(m_backBuffers[0].ptr());
++
+     uint32_t presentInterval = m_presentParams.PresentationInterval;
+ 
+     // This is not true directly in d3d9 to to timing differences that don't matter for us.
 diff --git a/src/dxvk/dxvk_swapchain_blitter.cpp b/src/dxvk/dxvk_swapchain_blitter.cpp
 index 9de9003..079b98a 100644
 --- a/src/dxvk/dxvk_swapchain_blitter.cpp
