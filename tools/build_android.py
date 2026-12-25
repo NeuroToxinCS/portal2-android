@@ -33,6 +33,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_game
+import gameprep
 import games
 import language
 import lift
@@ -147,7 +148,16 @@ def summarize_link(text):
     return undefined, others
 
 
-def reused_manifest(build_dir):
+def layout_stamp(build_dir):
+    """Records which prepared modules <build_dir>/gen was generated from (hash of layout.json)."""
+    return build_dir / 'gen/layout.sha256'
+
+
+def reused_manifest(build_dir, layout):
+    stamp = layout_stamp(build_dir)
+    if not stamp.is_file() or stamp.read_text().strip() != build_game.digest(layout.read_bytes()):
+        sys.exit(f'build_android: --reuse-generated: {build_dir}/gen was not generated from {layout} (another game release, or '
+                 'an interrupted lift). Drop --reuse-generated to lift again (~20 minutes).')
     manifest = build_game.read_manifest(build_dir / 'gen/manifest.json')
     sources = build_dir / 'gen/src'
     if not manifest or not manifest.get('shards') or not (sources / 'dispatch.c').exists() \
@@ -207,12 +217,17 @@ def main():
         sys.exit(f'build_android: {args.layout} does not exist (prepared game modules). {build_dir} contains: {present or "nothing"}.\n'
                  f'  Prepare them from your Linux depot: python tools/gameprep.py --game {game["name"]}\n'
                  '  The app cannot run without that folder either (tools/android_data.py copies it to the phone).')
+    problem = gameprep.prep_problem(config, args.layout.parent)
+    if problem:
+        sys.exit(problem.rstrip())
     if args.reuse_generated:
-        manifest = reused_manifest(build_dir)
+        manifest = reused_manifest(build_dir, args.layout)
     else:
+        layout_stamp(build_dir).unlink(missing_ok=True)
         layout = json.loads(args.layout.read_text())
         manifest, _ = build_game.generate(args.layout, layout, build_game.roots(layout, game['roots']), build_dir / 'gen',
                                           jobs=args.jobs, objdump=args.objdump or str(tools['llvm-objdump']))
+        layout_stamp(build_dir).write_text(build_game.digest(args.layout.read_bytes()) + '\n')
 
     target = f'--target=aarch64-linux-android{args.api}'
     # -Ulinux -Uunix: clang defines `linux` in GNU mode on Android, and runtime/rt.h has a
