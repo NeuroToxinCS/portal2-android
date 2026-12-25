@@ -1,8 +1,8 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..0a1b105 100644
+index bbfaee0..2935261 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -20,6 +20,10 @@
+@@ -20,6 +20,11 @@
      Direct3D9ForceHybridEnumeration;
      Direct3DCreate9On12;
      Direct3DCreate9On12Ex;
@@ -10,11 +10,149 @@ index bbfaee0..0a1b105 100644
 +    dxvk_android_set_modes;
 +    dxvk_android_set_upscaler;
 +    dxvk_android_set_native_hud;
++    dxvk_android_set_render_scale;
  
    local:
      *;
+diff --git a/src/d3d9/d3d9_common_texture.cpp b/src/d3d9/d3d9_common_texture.cpp
+index 53b7820..c654037 100644
+--- a/src/d3d9/d3d9_common_texture.cpp
++++ b/src/d3d9/d3d9_common_texture.cpp
+@@ -43,6 +43,8 @@ namespace dxvk {
+                        (m_mapping.Format == VK_FORMAT_D32_SFLOAT_S8_UINT || m_mapping.Format == VK_FORMAT_D32_SFLOAT);
+     m_supportsFetch4 = DetermineFetch4Compatibility();
+ 
++    DetermineRenderScale(pSharedHandle != nullptr);
++
+     if (TextureUsesImage(&m_desc)) {
+       m_image = CreatePrimaryImage(ResourceType, pSharedHandle);
+ 
+@@ -407,6 +409,27 @@ namespace dxvk {
+   }
+ 
+ 
++  void D3D9CommonTexture::DetermineRenderScale(bool Shared) {
++    m_imageExtent = { m_desc.Width, m_desc.Height };
++
++    if (likely(D3D9RenderScale::factor >= 1.0f))
++      return;
++
++    m_renderScaled = !m_desc.NoRenderScale && !Shared
++      && m_desc.Pool == D3DPOOL_DEFAULT
++      && (m_desc.Usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL))
++      && (m_type == D3DRTYPE_SURFACE || m_type == D3DRTYPE_TEXTURE)
++      && m_desc.Width  == D3D9RenderScale::width
++      && m_desc.Height == D3D9RenderScale::height
++      && m_desc.Depth == 1u && m_desc.MipLevels == 1u && m_desc.ArraySize == 1u;
++
++    if (m_renderScaled) {
++      m_imageExtent.width  = std::max(1u, uint32_t(std::lround(float(m_desc.Width)  * D3D9RenderScale::factor)));
++      m_imageExtent.height = std::max(1u, uint32_t(std::lround(float(m_desc.Height) * D3D9RenderScale::factor)));
++    }
++  }
++
++
+   Rc<DxvkImage> D3D9CommonTexture::CreatePrimaryImage(D3DRESOURCETYPE ResourceType, HANDLE* pSharedHandle) const {
+     DxvkImageCreateInfo imageInfo;
+     imageInfo.type            = GetImageTypeFromResourceType(ResourceType);
+@@ -415,8 +438,8 @@ namespace dxvk {
+                               : m_mapping.Format;
+     imageInfo.flags           = 0;
+     imageInfo.sampleCount     = VK_SAMPLE_COUNT_1_BIT;
+-    imageInfo.extent.width    = m_desc.Width;
+-    imageInfo.extent.height   = m_desc.Height;
++    imageInfo.extent.width    = m_imageExtent.width;
++    imageInfo.extent.height   = m_imageExtent.height;
+     imageInfo.extent.depth    = m_desc.Depth;
+     imageInfo.numLayers       = m_desc.ArraySize;
+     imageInfo.mipLevels       = m_desc.MipLevels;
+diff --git a/src/d3d9/d3d9_common_texture.h b/src/d3d9/d3d9_common_texture.h
+index 7ce4fff..47ef352 100644
+--- a/src/d3d9/d3d9_common_texture.h
++++ b/src/d3d9/d3d9_common_texture.h
+@@ -1,5 +1,7 @@
+ #pragma once
+ 
++#include <atomic>
++#include <cmath>
+ #include "d3d9_format.h"
+ #include "d3d9_util.h"
+ #include "d3d9_caps.h"
+@@ -51,6 +53,24 @@ namespace dxvk {
+ 
+     // Additional parameters for ID3D9VkInteropDevice
+     VkImageUsageFlags   ImageUsage = 0;
++
++    // source-recomp: keep the real size, see D3D9RenderScale
++    bool                NoRenderScale = false;
++  };
++
++  /**
++   * \brief Render scale (source-recomp)
++   *
++   * Render targets and depth-stencil surfaces with the size of the back
++   * buffer get a smaller image. The game keeps seeing the size it asked for:
++   * viewports, scissor rects, clears and copies are scaled to the image.
++   * Sampling needs nothing, texture coordinates are normalized.
++   */
++  struct D3D9RenderScale {
++    static inline std::atomic<float> setting = { 1.0f };  ///< Applies to the next back buffer
++    static inline float    factor = 1.0f;                 ///< In use, 1: off
++    static inline uint32_t width  = 0u;                   ///< Back buffer size as seen by the game
++    static inline uint32_t height = 0u;
+   };
+ 
+   struct D3D9ColorView {
+@@ -349,6 +369,35 @@ namespace dxvk {
+       return VkExtent3D{ m_desc.Width, m_desc.Height, m_desc.Depth };
+     }
+ 
++    /**
++     * \brief Whether the image is smaller than the texture (see D3D9RenderScale)
++     */
++    bool IsRenderScaled() const { return m_renderScaled; }
++
++    float GetScaleX() const { return m_renderScaled ? float(m_imageExtent.width)  / float(m_desc.Width)  : 1.0f; }
++    float GetScaleY() const { return m_renderScaled ? float(m_imageExtent.height) / float(m_desc.Height) : 1.0f; }
++
++    /**
++     * \brief Converts a rectangle of the texture to one of the image
++     */
++    void ScaleRect(VkOffset3D& a, VkOffset3D& b) const {
++      if (likely(!m_renderScaled))
++        return;
++
++      const float sx = GetScaleX(), sy = GetScaleY();
++      a.x = int32_t(std::lround(float(a.x) * sx));
++      a.y = int32_t(std::lround(float(a.y) * sy));
++      b.x = int32_t(std::lround(float(b.x) * sx));
++      b.y = int32_t(std::lround(float(b.y) * sy));
++    }
++
++    void ScaleRect(VkOffset3D& offset, VkExtent3D& extent) const {
++      VkOffset3D end = { offset.x + int32_t(extent.width), offset.y + int32_t(extent.height), 0 };
++      ScaleRect(offset, end);
++      extent.width  = uint32_t(end.x - offset.x);
++      extent.height = uint32_t(end.y - offset.y);
++    }
++
+     /**
+      * \brief Mip Extent
+      * \returns The extent of a mip or subresource
+@@ -570,6 +619,11 @@ namespace dxvk {
+ 
+     Rc<DxvkImage> CreatePrimaryImage(D3DRESOURCETYPE ResourceType, HANDLE* pSharedHandle) const;
+ 
++    void DetermineRenderScale(bool Shared);
++
++    bool                          m_renderScaled = false;
++    VkExtent2D                    m_imageExtent = { 0u, 0u };
++
+     Rc<DxvkImage> CreateResolveImage() const;
+ 
+     BOOL DetermineShadowState() const;
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index 67577c5..bea2b22 100644
+index 67577c5..1b34b1d 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
 @@ -15,6 +15,7 @@
@@ -55,7 +193,61 @@ index 67577c5..bea2b22 100644
      D3D9CommonTexture* srcTextureInfo = src->GetCommonTexture();
      D3D9CommonTexture* dstTextureInfo = dst->GetCommonTexture();
  
-@@ -1251,12 +1260,19 @@ namespace dxvk {
+@@ -1003,6 +1012,11 @@ namespace dxvk {
+     if (unlikely(srcTextureInfo->Desc()->MultiSample != D3DMULTISAMPLE_NONE))
+       return D3DERR_INVALIDCALL;
+ 
++    if (unlikely(dstTextureInfo->IsRenderScaled())) {
++      Logger::warn("D3D9DeviceEx::UpdateSurface: Not supported with a render scale");
++      return D3DERR_INVALIDCALL;
++    }
++
+     if (unlikely(dstTextureInfo->Desc()->MultiSample != D3DMULTISAMPLE_NONE))
+       return D3DERR_INVALIDCALL;
+ 
+@@ -1081,6 +1095,11 @@ namespace dxvk {
+     if (unlikely(srcTexInfo->IsAutomaticMip() && !dstTexInfo->IsAutomaticMip()))
+       return D3DERR_INVALIDCALL;
+ 
++    if (unlikely(dstTexInfo->IsRenderScaled())) {
++      Logger::warn("D3D9DeviceEx::UpdateTexture: Not supported with a render scale");
++      return D3DERR_INVALIDCALL;
++    }
++
+     const Rc<DxvkImage> dstImage  = dstTexInfo->GetImage();
+     uint32_t srcMipLevels = srcTexInfo->IsAutomaticMip() ? 1 : srcTexInfo->Desc()->MipLevels;
+     uint32_t dstMipLevels = dstTexInfo->IsAutomaticMip() ? 1 : dstTexInfo->Desc()->MipLevels;
+@@ -1191,6 +1210,29 @@ namespace dxvk {
+     VkExtent3D dstTexExtent = dstTexInfo->GetExtentMip(dst->GetMipLevel());
+     VkExtent3D srcTexExtent = srcTexInfo->GetExtentMip(src->GetMipLevel());
+ 
++    if (unlikely(srcTexInfo->IsRenderScaled())) {
++      D3D9_COMMON_TEXTURE_DESC desc = *srcTexInfo->Desc();
++      desc.NoRenderScale = true;
++      desc.IsBackBuffer  = FALSE;
++
++      Com<D3D9Surface, false> full;
++
++      try {
++        full = new D3D9Surface(this, &desc, IsD3DCompatibile(D3DCompatibility::D3D9Ex), nullptr, nullptr);
++        IncrementLosableCounter();
++        m_initializer->InitTexture(full->GetCommonTexture());
++      } catch (const DxvkError& e) {
++        Logger::err(e.message());
++        return D3DERR_OUTOFVIDEOMEMORY;
++      }
++
++      // Reading the back buffer here is not something the HUD depends on
++      const bool violated = m_nativeHud.violated;
++      HRESULT hr = StretchRect(src, nullptr, full.ptr(), nullptr, D3DTEXF_LINEAR);
++      m_nativeHud.violated = violated;
++      return FAILED(hr) ? hr : GetRenderTargetData(full.ptr(), dst);
++    }
++
+     const bool clearDst = dstTexInfo->Desc()->MipLevels > 1
+                        || dstTexExtent.width > srcTexExtent.width
+                        || dstTexExtent.height > srcTexExtent.height;
+@@ -1251,12 +1293,19 @@ namespace dxvk {
            D3DTEXTUREFILTERTYPE Filter) {
      D3D9DeviceLock lock = LockDevice();
  
@@ -75,7 +267,20 @@ index 67577c5..bea2b22 100644
      D3D9CommonTexture* dstTextureInfo = dst->GetCommonTexture();
      D3D9CommonTexture* srcTextureInfo = src->GetCommonTexture();
  
-@@ -1511,6 +1527,9 @@ namespace dxvk {
+@@ -1315,6 +1364,12 @@ namespace dxvk {
+       ? VkOffset3D{ int32_t(pSourceRect->right), int32_t(pSourceRect->bottom), 1 }
+       : VkOffset3D{ int32_t(srcExtent.width),    int32_t(srcExtent.height),    1 };
+ 
++    if (pSourceRect != nullptr)
++      srcTextureInfo->ScaleRect(blitInfo.srcOffsets[0], blitInfo.srcOffsets[1]);
++
++    if (pDestRect != nullptr)
++      dstTextureInfo->ScaleRect(blitInfo.dstOffsets[0], blitInfo.dstOffsets[1]);
++
+     if (unlikely(IsBlitRegionInvalid(blitInfo.srcOffsets, srcExtent)))
+       return D3DERR_INVALIDCALL;
+ 
+@@ -1511,6 +1566,9 @@ namespace dxvk {
      if (unlikely(dst == nullptr))
        return D3DERR_INVALIDCALL;
  
@@ -85,7 +290,16 @@ index 67577c5..bea2b22 100644
      D3D9CommonTexture* dstTextureInfo = dst->GetCommonTexture();
  
      if (dstTextureInfo->IsNull())
-@@ -1661,6 +1680,9 @@ namespace dxvk {
+@@ -1527,6 +1585,8 @@ namespace dxvk {
+     if (pRect != nullptr)
+       ConvertRect(*pRect, offset, extent);
+ 
++    dstTextureInfo->ScaleRect(offset, extent);
++
+     VkClearValue clearValue = { };
+     DecodeD3DCOLOR(Color, clearValue.color.float32);
+ 
+@@ -1661,6 +1721,9 @@ namespace dxvk {
            IDirect3DSurface9* pRenderTarget) {
      D3D9DeviceLock lock = LockDevice();
  
@@ -95,18 +309,29 @@ index 67577c5..bea2b22 100644
      if (unlikely(pRenderTarget == nullptr && RenderTargetIndex == 0))
        return D3DERR_INVALIDCALL;
  
-@@ -1734,6 +1756,10 @@ namespace dxvk {
+@@ -1734,6 +1797,10 @@ namespace dxvk {
  
      m_state.renderTargets[RenderTargetIndex] = rt;
  
-+    // The viewport is only scaled for the back buffer
-+    if (unlikely(m_nativeHud.redirect))
++    // The viewport scale depends on the render target
++    if (unlikely(m_nativeHud.redirect || D3D9RenderScale::factor < 1.0f))
 +      m_dirty.set(D3D9DeviceDirtyFlag::ViewportScissor);
 +
      // Do a strong flush if the first render target is changed.
      ConsiderFlush(RenderTargetIndex == 0
        ? GpuFlushType::ImplicitStrongHint
-@@ -1924,6 +1950,9 @@ namespace dxvk {
+@@ -1845,6 +1912,10 @@ namespace dxvk {
+ 
+     m_state.depthStencil = ds;
+ 
++    // Without a color target, it defines the viewport scale
++    if (unlikely(D3D9RenderScale::factor < 1.0f))
++      m_dirty.set(D3D9DeviceDirtyFlag::ViewportScissor);
++
+     UpdateActiveHazardsDS(std::numeric_limits<uint32_t>::max());
+ 
+     return D3D_OK;
+@@ -1924,6 +1995,9 @@ namespace dxvk {
        return D3D_OK;
  
      D3D9DeviceLock lock = LockDevice();
@@ -116,7 +341,7 @@ index 67577c5..bea2b22 100644
      BindFramebuffer();
  
      // D3DCLEAR_ZBUFFER and D3DCLEAR_STENCIL are invalid flags
-@@ -1978,6 +2007,23 @@ namespace dxvk {
+@@ -1978,6 +2052,23 @@ namespace dxvk {
        depthAspectMask &= lookupFormatInfo(m_state.depthStencil->GetCommonTexture()->GetFormatMapping().Format)->aspectMask;
      }
  
@@ -140,7 +365,7 @@ index 67577c5..bea2b22 100644
      auto ClearImageView = [this](
        uint32_t                 alignment,
        VkOffset3D               offset,
-@@ -2032,6 +2078,24 @@ namespace dxvk {
+@@ -2032,9 +2123,33 @@ namespace dxvk {
        uint32_t           alignment,
        VkOffset3D         offset,
        VkExtent3D         extent) {
@@ -163,9 +388,33 @@ index 67577c5..bea2b22 100644
 +      }
 +
        // Clear depth if we need to.
-       if (depthAspectMask != 0)
-         ClearImageView(alignment, offset, extent, m_state.depthStencil->GetDepthStencilView(true), depthAspectMask, clearValueDepth);
-@@ -3053,6 +3117,11 @@ namespace dxvk {
+-      if (depthAspectMask != 0)
+-        ClearImageView(alignment, offset, extent, m_state.depthStencil->GetDepthStencilView(true), depthAspectMask, clearValueDepth);
++      if (depthAspectMask != 0) {
++        D3D9Surface* ds = GetMatchingDepthStencil();
++        VkOffset3D dsOffset = offset;
++        VkExtent3D dsExtent = extent;
++        ds->GetCommonTexture()->ScaleRect(dsOffset, dsExtent);
++
++        ClearImageView(alignment, dsOffset, dsExtent, ds->GetDepthStencilView(true), depthAspectMask, clearValueDepth);
++      }
+ 
+       // Clear render targets if we need to.
+       if (Flags & D3DCLEAR_TARGET) {
+@@ -2045,7 +2160,11 @@ namespace dxvk {
+           const auto& rtv = rts->GetRenderTargetView(srgb);
+ 
+           if (likely(rtv != nullptr)) {
+-            ClearImageView(alignment, offset, extent, rtv, VK_IMAGE_ASPECT_COLOR_BIT, clearValueColor);
++            VkOffset3D rtOffset = offset;
++            VkExtent3D rtExtent = extent;
++            rts->GetCommonTexture()->ScaleRect(rtOffset, rtExtent);
++
++            ClearImageView(alignment, rtOffset, rtExtent, rtv, VK_IMAGE_ASPECT_COLOR_BIT, clearValueColor);
+ 
+             D3D9CommonTexture* dstTexture = rts->GetCommonTexture();
+ 
+@@ -3053,6 +3172,11 @@ namespace dxvk {
      if (unlikely(!PrimitiveCount))
        return D3D_OK;
  
@@ -177,7 +426,7 @@ index 67577c5..bea2b22 100644
      bool dynamicSysmemVBOs = false;
  
      uint32_t firstIndex     = 0;
-@@ -3105,6 +3174,11 @@ namespace dxvk {
+@@ -3105,6 +3229,11 @@ namespace dxvk {
      if (unlikely(!PrimitiveCount || !NumVertices))
        return D3D_OK;
  
@@ -189,7 +438,7 @@ index 67577c5..bea2b22 100644
      bool dynamicSysmemVBOs = false;
      bool dynamicSysmemIBO = false;
  
-@@ -3169,6 +3243,11 @@ namespace dxvk {
+@@ -3169,6 +3298,11 @@ namespace dxvk {
      if (unlikely(!PrimitiveCount))
        return D3D_OK;
  
@@ -201,7 +450,7 @@ index 67577c5..bea2b22 100644
      PrepareDraw(PrimitiveType, false, false);
  
      uint32_t vertexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
-@@ -3223,6 +3302,11 @@ namespace dxvk {
+@@ -3223,6 +3357,11 @@ namespace dxvk {
      if (unlikely(!PrimitiveCount || !NumVertices))
        return D3D_OK;
  
@@ -213,10 +462,54 @@ index 67577c5..bea2b22 100644
      PrepareDraw(PrimitiveType, false, false);
  
      uint32_t vertexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
-@@ -6652,6 +6736,131 @@ namespace dxvk {
+@@ -4985,6 +5124,11 @@ namespace dxvk {
+     if (unlikely(pResource->GetLocked(Subresource)))
+       return D3DERR_INVALIDCALL;
+ 
++    if (unlikely(pResource->IsRenderScaled())) {
++      Logger::warn("D3D9DeviceEx::LockImage: Not supported with a render scale");
++      return D3DERR_INVALIDCALL;
++    }
++
+     auto& desc = *(pResource->Desc());
+ 
+     if (unlikely((Flags & (D3DLOCK_DISCARD | D3DLOCK_READONLY)) == (D3DLOCK_DISCARD | D3DLOCK_READONLY)
+@@ -6652,6 +6796,163 @@ namespace dxvk {
    }
  
  
++  D3D9Surface* D3D9DeviceEx::GetMatchingDepthStencil() {
++    D3D9Surface* ds = m_state.depthStencil.ptr();
++
++    if (likely(ds == nullptr || !ds->GetCommonTexture()->IsRenderScaled()))
++      return ds;
++
++    if (!HasRenderTargetBound(0) || m_state.renderTargets[0]->GetCommonTexture()->IsRenderScaled())
++      return ds;
++
++    // Same depth buffer, but the render target has its real size and may be
++    // larger than the scaled image. The game clears depth when it switches.
++    auto& unscaled = ds->GetUnscaled();
++
++    if (unscaled == nullptr) {
++      D3D9_COMMON_TEXTURE_DESC desc = *ds->GetCommonTexture()->Desc();
++      desc.NoRenderScale = true;
++
++      try {
++        unscaled = new D3D9Surface(this, &desc,
++          IsD3DCompatibile(D3DCompatibility::D3D9Ex), nullptr, nullptr);
++        IncrementLosableCounter();
++        m_initializer->InitTexture(unscaled->GetCommonTexture());
++      } catch (const DxvkError& e) {
++        Logger::err(e.message());
++        return ds;
++      }
++    }
++
++    return unscaled.ptr();
++  }
++
++
 +  void D3D9DeviceEx::LogNativeHudDraw(const char* reason) {
 +    // The first few are enough to see why the feature is off
 +    if (m_nativeHud.drawLogCount >= 12u)
@@ -345,7 +638,7 @@ index 67577c5..bea2b22 100644
    void D3D9DeviceEx::BindFramebuffer() {
      m_dirty.clr(D3D9DeviceDirtyFlag::Framebuffer);
  
-@@ -6659,6 +6868,18 @@ namespace dxvk {
+@@ -6659,6 +6960,18 @@ namespace dxvk {
  
      bool srgb = m_state.renderStates[D3DRS_SRGBWRITEENABLE];
  
@@ -364,14 +657,50 @@ index 67577c5..bea2b22 100644
      // The extents and sample counts of all render targets need to match.
      // There's a few exceptions for mismatching extents of depth stencil surfaces:
      //   - It is allowed to be larger than RT0.
-@@ -6854,6 +7075,26 @@ namespace dxvk {
+@@ -6686,8 +6999,10 @@ namespace dxvk {
+       renderArea = { rt0Info.extent.width, rt0Info.extent.height };
+     }
+ 
+-    if (m_state.depthStencil != nullptr) {
+-      const D3D9CommonTexture* ds = m_state.depthStencil->GetCommonTexture();
++    D3D9Surface* depthStencil = GetMatchingDepthStencil();
++
++    if (depthStencil != nullptr) {
++      const D3D9CommonTexture* ds = depthStencil->GetCommonTexture();
+       const DxvkImageCreateInfo& dsInfo = ds->GetImage()->info();
+ 
+       uint32_t boundRTCount = 0;
+@@ -6729,9 +7044,9 @@ namespace dxvk {
+ 
+         // The layout of the view will be ignored by the backend anyway
+         // if it has been transitioned to the feedback loop layout.
+-        readOnly &= !m_state.depthStencil->GetCommonTexture()->HasBeenTransitionedToHazardLayout();
++        readOnly &= !depthStencil->GetCommonTexture()->HasBeenTransitionedToHazardLayout();
+ 
+-        attachments.depth.view = m_state.depthStencil->GetDepthStencilView(!readOnly);
++        attachments.depth.view = depthStencil->GetDepthStencilView(!readOnly);
+       }
+     }
+ 
+@@ -6854,6 +7169,37 @@ namespace dxvk {
          VkExtent2D { vp.Width,      vp.Height     }};
      }
  
-+    if (HudRedirected()) {
-+      const float sx = m_nativeHud.scaleX;
-+      const float sy = m_nativeHud.scaleY;
++    float sx = 1.0f;
++    float sy = 1.0f;
 +
++    if (HudRedirected()) {
++      sx = m_nativeHud.scaleX;
++      sy = m_nativeHud.scaleY;
++    } else if (HasRenderTargetBound(0)) {
++      sx = m_state.renderTargets[0]->GetCommonTexture()->GetScaleX();
++      sy = m_state.renderTargets[0]->GetCommonTexture()->GetScaleY();
++    } else if (m_state.depthStencil != nullptr) {
++      sx = m_state.depthStencil->GetCommonTexture()->GetScaleX();
++      sy = m_state.depthStencil->GetCommonTexture()->GetScaleY();
++    }
++
++    if (sx != 1.0f || sy != 1.0f) {
 +      state.viewport.x      *= sx;
 +      state.viewport.width  *= sx;
 +      state.viewport.y      *= sy;
@@ -391,8 +720,29 @@ index 67577c5..bea2b22 100644
      EmitCs([
        cViewport = state
      ] (DxvkContext* ctx) {
+@@ -8485,7 +8831,7 @@ namespace dxvk {
+ 
+ 
+   void D3D9DeviceEx::ResolveZ() {
+-    D3D9Surface*           src = m_state.depthStencil.ptr();
++    D3D9Surface*           src = GetMatchingDepthStencil();
+     IDirect3DBaseTexture9* dst = m_state.textures[0];
+ 
+     if (unlikely(!src || !dst))
+@@ -8505,6 +8851,11 @@ namespace dxvk {
+       return;
+     }
+ 
++    if (unlikely(srcTextureInfo->IsRenderScaled() != dstTextureInfo->IsRenderScaled())) {
++      Logger::warn("D3D9DeviceEx::ResolveZ: Render scale differs. Discarding.");
++      return;
++    }
++
+     const D3D9_VK_FORMAT_MAPPING srcFormatInfo = LookupFormat(srcDesc->Format);
+     const D3D9_VK_FORMAT_MAPPING dstFormatInfo = LookupFormat(dstDesc->Format);
+ 
 diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
-index ce62183..002151b 100644
+index ce62183..f647acd 100644
 --- a/src/d3d9/d3d9_device.h
 +++ b/src/d3d9/d3d9_device.h
 @@ -1,9 +1,11 @@
@@ -449,7 +799,7 @@ index ce62183..002151b 100644
    class D3D9DeviceEx final : public ComObjectClamp<IDirect3DDevice9Ex> {
      constexpr static uint32_t DefaultFrameLatency = 3;
      constexpr static uint32_t MaxFrameLatency     = 20;
-@@ -959,6 +996,59 @@ namespace dxvk {
+@@ -959,6 +996,63 @@ namespace dxvk {
  
      void BindFramebuffer();
  
@@ -458,6 +808,10 @@ index ce62183..002151b 100644
 +      return m_nativeHud.redirect
 +          && m_state.renderTargets[0].ptr() == m_nativeHud.backBuffer;
 +    }
++
++    // source-recomp: depth-stencil surface that matches render target 0
++    // when one of the two is scaled (see D3D9RenderScale)
++    D3D9Surface* GetMatchingDepthStencil();
 +
 +    void TrackNativeHudDraw() {
 +      if (likely(m_nativeHud.backBuffer == nullptr))
@@ -509,7 +863,7 @@ index ce62183..002151b 100644
      void BindViewportAndScissor();
  
      inline bool IsNVDepthBoundsTestEnabled () {
-@@ -1603,6 +1693,9 @@ namespace dxvk {
+@@ -1603,6 +1697,9 @@ namespace dxvk {
  
      Com<D3D9Surface, false>         m_autoDepthStencil;
  
@@ -623,8 +977,27 @@ index 0000000..dfa95fd
 +  };
 +
 +}
+diff --git a/src/d3d9/d3d9_surface.h b/src/d3d9/d3d9_surface.h
+index b139e12..aeafaab 100644
+--- a/src/d3d9/d3d9_surface.h
++++ b/src/d3d9/d3d9_surface.h
+@@ -64,8 +64,14 @@ namespace dxvk {
+ 
+     void ClearContainer();
+ 
++    // source-recomp: depth-stencil of the real size, used with render
++    // targets that are not scaled. Null until the device creates it.
++    Com<D3D9Surface, false>& GetUnscaled() { return m_unscaled; }
++
+   private:
+ 
++    Com<D3D9Surface, false> m_unscaled;
++
+     HDC         m_hdc = nullptr;
+     HANDLE      m_hbitmap = nullptr;
+ 
 diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
-index 452f131..97ddfd7 100644
+index 452f131..684c754 100644
 --- a/src/d3d9/d3d9_swapchain.cpp
 +++ b/src/d3d9/d3d9_swapchain.cpp
 @@ -1,3 +1,4 @@
@@ -649,6 +1022,15 @@ index 452f131..97ddfd7 100644
      uint32_t presentInterval = m_presentParams.PresentationInterval;
  
      // This is not true directly in d3d9 to to timing differences that don't matter for us.
+@@ -392,7 +403,7 @@ namespace dxvk {
+       blitInfo.dstSubresource = dstSubresourceLayers;
+       blitInfo.srcSubresource = srcSubresourceLayers;
+       blitInfo.dstOffsets[0] = VkOffset3D{ 0, 0, 0 };
+-      blitInfo.dstOffsets[1] = VkOffset3D{ int32_t(srcExtent.width),  int32_t(srcExtent.height),  1 };
++      blitInfo.dstOffsets[1] = VkOffset3D{ int32_t(srcTexExtent.width), int32_t(srcTexExtent.height), 1 };
+       blitInfo.srcOffsets[0] = VkOffset3D{ 0, 0, 0 };
+       blitInfo.srcOffsets[1] = VkOffset3D{ int32_t(srcExtent.width),  int32_t(srcExtent.height),  1 };
+ 
 @@ -857,6 +868,10 @@ namespace dxvk {
      Rc<DxvkImage> swapImage = m_backBuffers[0]->GetCommonTexture()->GetImage();
      Rc<DxvkImageView> swapImageView = m_backBuffers[0]->GetCommonTexture()->GetSampleView(false);
@@ -660,7 +1042,7 @@ index 452f131..97ddfd7 100644
      // Presentation semaphores and WSI swap chain image
      PresenterSync sync = { };
      Rc<DxvkImage> backBuffer;
-@@ -868,6 +883,9 @@ namespace dxvk {
+@@ -868,10 +883,21 @@ namespace dxvk {
          {  int32_t(m_srcRect.left),                    int32_t(m_srcRect.top)                    },
          { uint32_t(m_srcRect.right - m_srcRect.left), uint32_t(m_srcRect.bottom - m_srcRect.top) } };
  
@@ -670,7 +1052,19 @@ index 452f131..97ddfd7 100644
        VkRect2D dstRect = {
          {  int32_t(m_dstRect.left),                    int32_t(m_dstRect.top)                    },
          { uint32_t(m_dstRect.right - m_dstRect.left), uint32_t(m_dstRect.bottom - m_dstRect.top) } };
-@@ -946,6 +964,125 @@ namespace dxvk {
+ 
++      if (!m_presentHudTarget) {
++        const auto* tex = m_backBuffers[0]->GetCommonTexture();
++        VkOffset3D offset = { srcRect.offset.x, srcRect.offset.y, 0 };
++        VkExtent3D extent = { srcRect.extent.width, srcRect.extent.height, 1u };
++        tex->ScaleRect(offset, extent);
++        srcRect = { { offset.x, offset.y }, { extent.width, extent.height } };
++      }
++
+       // Bump frame ID
+       m_wctx->frameId += 1;
+ 
+@@ -946,6 +972,130 @@ namespace dxvk {
        m_backBuffers[i]->Swap(m_backBuffers[i - 1].ptr());
  
      m_parent->m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
@@ -680,7 +1074,7 @@ index 452f131..97ddfd7 100644
 +  }
 +
 +
-+  static std::atomic<bool> s_nativeHud = { true };
++  static std::atomic<bool> s_nativeHud = { false };
 +
 +
 +  void D3D9SwapChainEx::PrepareNativeHud() {
@@ -691,15 +1085,19 @@ index 452f131..97ddfd7 100644
 +    const VkExtent2D src = backBuffer->GetSurfaceExtent();
 +    const VkExtent2D dst = m_swapchainExtent;
 +
-+    const bool enable = s_nativeHud.load() && !m_partialCopy
-+      && dst.width > src.width && dst.height > src.height
++    // With a render scale, the game lays out its HUD for the full size
++    const bool scaled = backBuffer->GetCommonTexture()->IsRenderScaled();
++    const VkExtent3D image = backBuffer->GetCommonTexture()->GetImage()->info().extent;
++
++    const bool enable = (s_nativeHud.load() || scaled) && !m_partialCopy
++      && dst.width > image.width && dst.height > image.height
 +      && m_srcRect.left == 0 && uint32_t(m_srcRect.right)  == src.width
 +      && m_srcRect.top  == 0 && uint32_t(m_srcRect.bottom) == src.height;
 +
 +    if (m_loggedHudState != int32_t(enable)) {
 +      m_loggedHudState = int32_t(enable);
 +      Logger::info(str::format("Native HUD: ", enable ? "ready" : "not used", ", back buffer ",
-+        src.width, "x", src.height, ", screen ", dst.width, "x", dst.height,
++        src.width, "x", src.height, ", scene ", image.width, "x", image.height, ", screen ", dst.width, "x", dst.height,
 +        ", setting ", s_nativeHud.load() ? 1 : 0, ", partial ", m_partialCopy ? 1 : 0));
 +    }
 +
@@ -721,6 +1119,7 @@ index 452f131..97ddfd7 100644
 +      desc.Height             = dst.height;
 +      desc.MultiSample        = D3DMULTISAMPLE_NONE;
 +      desc.MultisampleQuality = 0;
++      desc.NoRenderScale      = true;
 +
 +      try {
 +        m_hudTarget = new D3D9Surface(m_parent, &desc,
@@ -796,7 +1195,7 @@ index 452f131..97ddfd7 100644
    }
  
  
-@@ -976,6 +1113,8 @@ namespace dxvk {
+@@ -976,6 +1126,8 @@ namespace dxvk {
  
  
    void D3D9SwapChainEx::DestroyBackBuffers() {
@@ -805,17 +1204,37 @@ index 452f131..97ddfd7 100644
      for (auto& backBuffer : m_backBuffers)
        backBuffer->ClearContainer();
  
-@@ -1492,3 +1631,12 @@ namespace dxvk {
+@@ -1014,6 +1166,12 @@ namespace dxvk {
+ 
+     m_backBuffers.reserve(bufferCount);
+ 
++    if (m_parent->m_implicitSwapchain == nullptr || m_parent->m_implicitSwapchain.ptr() == this) {
++      D3D9RenderScale::factor = D3D9RenderScale::setting.load();
++      D3D9RenderScale::width  = std::max(m_presentParams.BackBufferWidth,  1u);
++      D3D9RenderScale::height = std::max(m_presentParams.BackBufferHeight, 1u);
++    }
++
+     // Create new back buffer
+     D3D9_COMMON_TEXTURE_DESC desc;
+     desc.Width              = std::max(m_presentParams.BackBufferWidth,  1u);
+@@ -1492,3 +1650,19 @@ namespace dxvk {
    }
  
  }
 +
 +
 +#ifdef __ANDROID__
-+// source-recomp Android: 1 = HUD drawn at the size of the screen (default), 0 = with the scene
++// source-recomp Android: 1 = HUD drawn at the size of the screen, 0 = with the scene (default)
 +extern "C" __attribute__((visibility("default")))
 +void dxvk_android_set_native_hud(uint32_t enable) {
 +  dxvk::s_nativeHud.store(enable != 0u);
++}
++
++// source-recomp Android: size of the scene relative to the back buffer, see D3D9RenderScale.
++// Takes effect when the back buffer is created.
++extern "C" __attribute__((visibility("default")))
++void dxvk_android_set_render_scale(float scale) {
++  dxvk::D3D9RenderScale::setting.store(scale >= 0.25f && scale < 1.0f ? scale : 1.0f);
 +}
 +#endif
 diff --git a/src/d3d9/d3d9_swapchain.h b/src/d3d9/d3d9_swapchain.h

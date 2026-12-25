@@ -129,6 +129,8 @@ static void import_tree(const char *from, const char *to) {
 // DXVK then upscales. OpenGL keeps the screen size (it would draw in a corner).
 void rt_android_use_saved_size(void) {
     if (!auto_width || !auto_height) return;
+    extern float rt_android_render_scale(void) __attribute__((weak));   // absent without DXVK
+    if (rt_android_render_scale && rt_android_render_scale() < 1.0f) return;   // the scene is scaled by DXVK instead
     const char *user = NULL;
     for (int i = 1; i + 1 < count; ++i) if (!strcmp(arguments[i], "--user-dir")) user = arguments[i + 1];
     char path[PATH_MAX], line[256];

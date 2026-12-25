@@ -234,13 +234,23 @@ static void apply_upscaler(const char *name, const char *sharp) {
     fprintf(stderr, "upscaler: %s, sharpness %.2f\n", mode == 0 ? "bilinear" : mode == 1 ? "gsr" : "split", sharpness);
 }
 
-// The HUD is drawn at the size of the screen, over the upscaled scene.
-// P2_HUD = native (default) or scaled (upscaled with the scene, as before).
+// P2_RENDER_SCALE = 0.25 to 0.99: the game runs at the size of the screen (sharp
+// HUD, menus and text), DXVK renders the scene at that fraction of it and
+// enlarges it with GSR 1. Unset: the resolution of Options > Video, for all.
+float rt_android_render_scale(void) {
+    const char *value = getenv("P2_RENDER_SCALE");
+    float scale = value ? strtof(value, NULL) : 1.0f;
+    return scale >= 0.25f && scale < 1.0f ? scale : 1.0f;
+}
+
+// P2_HUD = scaled (default, upscaled with the scene) or native: drawn at the
+// size of the screen, but laid out for the smaller back buffer (softer text).
+// Always native with P2_RENDER_SCALE, where the layout has the full size.
 static void (*set_native_hud)(uint32_t);
 
 static void apply_native_hud(const char *name) {
     if (!set_native_hud) return;
-    uint32_t native = !(name && (!strcasecmp(name, "scaled") || !strcasecmp(name, "off")));
+    uint32_t native = name && !strcasecmp(name, "native");
     set_native_hud(native);
     fprintf(stderr, "hud: %s\n", native ? "native resolution" : "upscaled with the scene");
 }
@@ -270,6 +280,10 @@ static void init_upscaler(void *lib) {
     apply_upscaler(getenv("P2_UPSCALER"), getenv("P2_UPSCALER_SHARPNESS"));
     set_native_hud = (void (*)(uint32_t))dlsym(lib, "dxvk_android_set_native_hud");
     apply_native_hud(getenv("P2_HUD"));
+    void (*set_render_scale)(float) = (void (*)(float))dlsym(lib, "dxvk_android_set_render_scale");
+    float scale = rt_android_render_scale();
+    if (set_render_scale) set_render_scale(scale);
+    if (scale < 1.0f) fprintf(stderr, "render scale: %.2f\n", scale);
     const char *live = getenv("P2_UPSCALER_LIVE");
     pthread_t thread;
     if (live && *live && !pthread_create(&thread, NULL, watch_upscaler, (void *)live)) pthread_detach(thread);
