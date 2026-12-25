@@ -21,6 +21,13 @@ Galaxy S24 Ultra.
 
 Everything marked "believed" below was reasoned from the source or the logs and not confirmed.
 
+**Portal 2 release (25 Dec):** built for Valve's Linux release of 7 December 2026 (Steam console:
+`download_depot 620 661 6767451192724244061`); `gameprep.py` and `build_android.py` stop on any other
+one. The base is still upstream 0.4.0, plus the pieces of upstream main listed in commit 877ab06.
+On the Tab S8 Ultra it starts, reaches the menu and loads saves made with the older release
+(sp_a1_wakeup, sp_a2_intro). Not confirmed in the logs yet: a new game, a new save, quitting.
+The app, `linux/` and `prep/` must come from the same release: update all three together.
+
 ## How it works
 
 Android is built through the project's iOS code paths: `runtime/android/TargetConditionals.h` sets
@@ -58,12 +65,13 @@ debugging on and ~15 GB free.
 Run these one at a time and stop at the first error.
 
 1. `python tools/gameprep.py --game portal2` — prepared Linux modules in `build/game/prep` (the
-   app cannot start without them; deterministic from the depot).
+   app cannot start without them; deterministic from the depot). Stops if the depot is not the supported release.
 2. `python android/deps/build_deps.py` — SDL2, FreeType, gl4es (+ the project's patch, with its
    run-at-load constructor removed), OpenAL Soft, into `..\work\android-deps\arm64-v8a`.
    A download that times out: the script tries mirrors, then tells you which file to save by hand.
-3. `python tools/build_android.py --release --jobs 4 --reuse-generated` — the lifted game C is
-   reused from `build/game/gen` (otherwise it lifts again, ~20 min). First full compile ~20 min;
+3. `python tools/build_android.py --release --jobs 4`, the first time and after every new `prep`: lifts the game C
+   into `build/game/gen` (12 min on Windows, one job at a time: no `fork`). Later add `--reuse-generated`, which
+   refuses C made from another `prep`. First full compile ~20 min;
    objects are cached, later runs take seconds to minutes. Errors: `build/game/android/compile-errors.txt`
    and `link-errors.txt`, with a de-duplicated summary printed.
 4. `python tools/android_apk.py` — debug-signed APK from the SDK tools, no Gradle.
