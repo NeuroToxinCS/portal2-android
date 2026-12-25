@@ -168,6 +168,15 @@ class SetupAndroidTests(unittest.TestCase):
         with mock.patch.object(setup, 'plain_path', return_value=False):   # an Arabic name on a Western Windows
             self.assertEqual(folder('x'), Path('C:/Android/Sdk'))
 
+    def test_app_is_installed_for_one_user_only(self):
+        for answer, user in (('0', '0'), ('10', '10'), ('error: unknown', '0')):
+            with mock.patch.dict(setup.os.environ, ADB_SERIAL='x'), mock.patch.object(setup, 'shell', return_value=answer), \
+                    mock.patch.object(setup, 'say'), mock.patch.object(setup, 'tool'), \
+                    mock.patch.object(setup, 'adb', return_value=(0, 'Success')) as adb:
+                setup.install()
+            command = adb.call_args[0]
+            self.assertEqual(command[command.index('--user') + 1], user)
+
     def test_extract_refuses_paths_outside_the_folder(self):
         archive = self.root / 'bad.zip'
         with zipfile.ZipFile(archive, 'w') as target:

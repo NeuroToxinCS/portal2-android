@@ -555,7 +555,8 @@ def check_device():
 
 
 def install():
-    code, text = adb('-s', os.environ['ADB_SERIAL'], 'install', '-r', str(APK))
+    user = shell('am get-current-user')   # not for every user: Dual Messenger would show a second copy
+    code, text = adb('-s', os.environ['ADB_SERIAL'], 'install', '-r', '--user', user if user.isdigit() else '0', str(APK))
     if code or 'Success' not in text:
         if 'UPDATE_INCOMPATIBLE' in text:
             raise Problem('The device has a Portal 2 app built on another PC. Android does not update it with this one.\n'

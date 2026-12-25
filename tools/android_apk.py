@@ -457,7 +457,7 @@ def main():
     run([java, '-jar', signer_jar, 'sign', '--ks', keystore, '--ks-pass', 'pass:android', '--key-pass', 'pass:android',
          '--ks-key-alias', 'androiddebugkey', '--out', out, aligned])
     print(f'{out}: {out.stat().st_size / 1e6:.0f} MB')
-    print(f'adb install -r "{out}"')
+    print(f'adb install -r --user 0 "{out}"')
 
 
 if __name__ == '__main__':

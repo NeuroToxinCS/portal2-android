@@ -52,6 +52,13 @@ def find_adb():
 ADB = None
 
 
+def current_user():
+    """Android user on screen. Plain `adb install` adds the app for every user: on Samsung devices a second
+    copy appears in Dual Messenger (user 95) and in the Secure Folder (user 150)."""
+    text = adb('shell', 'am', 'get-current-user', check=False, capture=True).stdout.strip()
+    return text if text.isdigit() else '0'
+
+
 def adb(*arguments, check=True, capture=False):
     command = [ADB]
     if os.environ.get('ADB_SERIAL'):
@@ -135,7 +142,7 @@ def main():
         apk = android / 'portal2.apk'
         if not apk.is_file():
             sys.exit(f'android_data: {apk} missing: run tools/android_apk.py')
-        adb('install', '-r', apk)
+        adb('install', '-r', '--user', current_user(), apk)
     elif args.command == 'data':
         prep = Path(game['build_dir']) / 'prep'
         if not (prep / 'layout.json').is_file():
