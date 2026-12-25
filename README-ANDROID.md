@@ -60,7 +60,7 @@ when Turnip starts but crashes or draws wrongly: see `P2_VK_DRIVER` in "Vulkan r
 
 **Please report your device**, working or not, under [Issues](../../issues): model, chip or GPU, Android version, how far
 the game gets, and what looks wrong. If it fails, attach `game.log`: with the device connected,
-`python tools/android_data.py log` fetches it. Read it before posting, it can contain folder names from your PC.
+`python tools/android_data.py log` saves it as `build/game/android/game.log`. Read it before posting, it can contain folder names from your PC.
 
 ## Status (25 December 2026)
 
