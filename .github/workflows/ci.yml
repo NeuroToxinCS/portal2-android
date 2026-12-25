@@ -1,39 +1,59 @@
-# Tests that run without Portal 2's files: tooling (Python) and the runtime
-# against generated fixtures. Recompiling the game itself needs the game data,
-# which cannot live on GitHub, so it stays a manual check.
+# Tests of the Android port that need no game files. Portal 2 itself cannot be on GitHub: the full
+# build and playing it stay manual checks.
 name: CI
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  test:
-    runs-on: macos-15  # Apple Silicon, like the target
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-      - name: Install host libraries
-        run: brew install sdl2 freetype fontconfig
-      - name: make check (Python tests, runtime checks against the generated fixtures)
-        run: make -j4 PYTHON=python check
-      - name: Runtime checks under UBSan
-        run: make -j4 PYTHON=python build/abi-smoke-ubsan && ./build/abi-smoke-ubsan
-  # The tools support Python 3.9 (setup.sh's minimum): Python tests only, no host libraries.
-  python-3-9:
-    runs-on: macos-15
+  setup-windows:   # what people double-click
+    runs-on: windows-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.14']
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: '3.9'
-      - name: Python tests
-        run: python -m unittest discover -s tests -p 'test_*.py' -v
+          python-version: ${{ matrix.python }}
+      - name: Python tests (setup, game preparation, translator)
+        run: python -m unittest tests/test_setup_android.py tests/test_gameprep.py tests/test_port_roots.py tests/test_lift.py
+      - name: setup-android.cmd starts and lists what is missing
+        shell: cmd
+        env:
+          P2_NO_PAUSE: '1'
+        run: setup-android.cmd --check
+
+  android-compile:   # the port's own C and Java, for arm64
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NDK: 30.0.16248370   # as in tools/setup_android.py
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Android NDK
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "cmake;3.31.6" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$NDK" >> "$GITHUB_ENV"
+          echo "$ANDROID_HOME/cmake/3.31.6/bin" >> "$GITHUB_PATH"
+      - uses: actions/cache@v4
+        id: libraries
+        with:
+          path: deps/android/arm64-v8a
+          key: libraries-${{ env.NDK }}-${{ hashFiles('android/deps/build_deps.py', 'ios/deps/gl4es-ios.patch') }}
+      - name: SDL2, FreeType, OpenAL Soft and gl4es
+        if: steps.libraries.outputs.cache-hit != 'true'
+        run: python android/deps/build_deps.py --prefix deps/android/arm64-v8a
+      - name: Compile the port for Android
+        run: python tools/check_android.py

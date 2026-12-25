@@ -169,6 +169,31 @@ def reused_manifest(build_dir, layout):
     return manifest
 
 
+def base_flags(api):
+    # -Ulinux -Uunix: clang defines `linux` in GNU mode on Android, and runtime/rt.h has a
+    # parameter of that name.
+    return [f'--target=aarch64-linux-android{api}', '-fPIC', '-Ulinux', '-Uunix']
+
+
+def runtime_units(program, deps, dxvk, api=DEFAULT_API, opt='2', fast_memory=True):
+    """[(source, flags)] of the port's own C, without the game (also compiled by tools/check_android.py)."""
+    # _GNU_SOURCE for the runtime only (futimes, process_vm_readv... are declared behind it in bionic)
+    memory = ['-DRT_FAST_MEMORY'] if fast_memory else []
+    flags = [*base_flags(api), '-D_GNU_SOURCE', f'-O{opt}', '-g', *WARNINGS, *memory, '-Iruntime/android', '-Iruntime', '-Iruntime/ios',
+             f'-I{deps}/include', f'-I{deps}/include/SDL2', f'-I{deps}/include/freetype2',
+             # gl4es's GL/gl.h last: the NDK's GLES3 headers must win for <GLES3/gl3.h>
+             '-idirafter', f'{deps}/include/gl4es',
+             '-include', 'runtime/android/compat.h']
+    if dxvk:
+        flags += ['-DRT_DXVK', '-DRT_D3D9METAL_STATIC', f'-I{dxvk}/include']
+    units = [(str(p), flags) for p in sorted(Path('runtime').glob('*.c'))]
+    units += [(f'runtime/ios/{name}', flags) for name in IOS_SHARED]
+    units += [(str(p), flags) for p in sorted(Path('runtime/android').glob('*.c'))]
+    units.append(('src/main.c', flags + ['-Dmain=p2_main', f'-DRT_GAME_PROGRAM="{program}"']))
+    units.append(('android/main_android.c', flags))
+    return units
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--opt', default='1', choices=['0', '1', '2', '3'])
@@ -229,27 +254,12 @@ def main():
                                           jobs=args.jobs, objdump=args.objdump or str(tools['llvm-objdump']))
         layout_stamp(build_dir).write_text(build_game.digest(args.layout.read_bytes()) + '\n')
 
-    target = f'--target=aarch64-linux-android{args.api}'
-    # -Ulinux -Uunix: clang defines `linux` in GNU mode on Android, and runtime/rt.h has a
-    # parameter of that name.
-    base = [target, '-fPIC', '-Ulinux', '-Uunix']
-    # _GNU_SOURCE for the runtime only (futimes, process_vm_readv... are declared behind it in bionic)
+    target, *_ = base = base_flags(args.api)
     memory = ['-DRT_FAST_MEMORY'] if args.fast_memory else []
-    runtime_flags = [*base, '-D_GNU_SOURCE', f'-O{args.opt}', '-g', *WARNINGS, *memory, '-Iruntime/android', '-Iruntime', '-Iruntime/ios',
-                     f'-I{deps}/include', f'-I{deps}/include/SDL2', f'-I{deps}/include/freetype2',
-                     # gl4es's GL/gl.h last: the NDK's GLES3 headers must win for <GLES3/gl3.h>
-                     '-idirafter', f'{deps}/include/gl4es',
-                     '-include', 'runtime/android/compat.h']
-    if dxvk:
-        runtime_flags += ['-DRT_DXVK', '-DRT_D3D9METAL_STATIC', f'-I{dxvk}/include']
     generated_flags = [*base, f'-O{args.opt}', '-gline-tables-only', *build_game.GENERATED_TUNING, *WARNINGS, *memory,
                        '-Iruntime']
     sources = build_dir / 'gen/src'
-    units = [(str(p), runtime_flags) for p in sorted(Path('runtime').glob('*.c'))]
-    units += [(f'runtime/ios/{name}', runtime_flags) for name in IOS_SHARED]
-    units += [(str(p), runtime_flags) for p in sorted(Path('runtime/android').glob('*.c'))]
-    units.append(('src/main.c', runtime_flags + ['-Dmain=p2_main', f'-DRT_GAME_PROGRAM="{game["program"]}"']))
-    units.append(('android/main_android.c', runtime_flags))
+    units = runtime_units(game['program'], deps, dxvk, args.api, args.opt, args.fast_memory)
     units += [(str(sources / name), generated_flags) for name in sorted(manifest['shards'])]
     units.append((str(sources / 'dispatch.c'), generated_flags))
     plugins_use_objdump(args.objdump or str(tools['llvm-objdump']))
