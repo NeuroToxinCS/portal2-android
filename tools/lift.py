@@ -11,6 +11,7 @@ whole game in parallel into files grouped by guest address (tools/build_game.py)
 `generate_pe` emits relocatable C for the Miles .asi plugins (tools/peprep.py).
 """
 import argparse
+import contextlib
 import json
 import hashlib
 import bisect
@@ -1863,6 +1864,30 @@ def flags_check(layout, proof, entries):
                 offenders=offenders)
 
 
+class _SerialContext:
+    """multiprocessing context without fork (Windows): the workers share _JOB by
+    fork, so the jobs run in this process, in order. Each function's C depends
+    only on its entry, so the generated files are the same, only slower."""
+    class Pool:
+        def __init__(self, jobs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def imap_unordered(self, function, work):
+            return map(function, work)
+
+    @staticmethod
+    def RawArray(_, size):
+        return bytearray(size)
+
+    Lock = staticmethod(contextlib.nullcontext)
+
+
 def generate_sharded(layout, specs, whole_game, objdump, disasm_cache, out_dir, jobs, log=print, flags_abi=None):
     """Lift every function reachable from `specs` (and, with whole_game, from
     every known root of every module) into C files grouped by guest address.
@@ -1890,7 +1915,10 @@ def generate_sharded(layout, specs, whole_game, objdump, disasm_cache, out_dir, 
     if whole_game:
         for module in layout['modules']:
             roots.update(module_roots(module))
-    context = multiprocessing.get_context('fork')
+    if 'fork' in multiprocessing.get_all_start_methods():
+        context = multiprocessing.get_context('fork')
+    else:
+        context = _SerialContext   # Windows: same jobs, one after the other
     insns = LazyInsns(layout, objdump, disasm_cache)
     if disasm_cache is not None:
         for module in layout['modules']:   # image digests once here, inherited by the workers
