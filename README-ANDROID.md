@@ -11,13 +11,22 @@ The setup builds the app on your PC from **your own copy of Portal 2**. No ready
 it would contain Valve's game code. For the same reason, do not share the app you build.
 
 **You need**
-- Portal 2 installed with Steam, on the account that owns it.
+- Portal 2 installed with Steam (about 14 GB), on the account that owns it, and an internet connection.
 - A Windows 10 or 11 PC: 8 GB of memory (16 is better), 10 GB of free disk space, 5 GB more if the
   Android tools are not installed yet.
 - An Android 10 or newer device, 64-bit, with 16 GB free, a USB data cable, and a **controller**: there
   are no touch controls for playing yet.
 - A **Snapdragon** device (Adreno GPU) for the fast Vulkan renderer. Others fall back to OpenGL ES,
   which is slower and barely tested. Only a Galaxy Tab S8 Ultra has been tested so far.
+
+**What the setup gets for you**, after asking where it installs something:
+
+| What | From | Size |
+|---|---|---|
+| Portal 2's Linux files | your own Steam account: you paste one command in the Steam console | 90 MB |
+| Modified DXVK and the Turnip graphics driver | this project's Releases page; the driver author's GitHub | 5 MB |
+| SDL, OpenAL Soft, FreeType, gl4es (source code) | their official sites | small |
+| Python, Git, Java, Android tools | official sources, only those missing on the PC | up to 5 GB installed |
 
 **Steps**
 1. On the Releases page, download "Source code (zip)" and unpack it in a short folder, such as `C:\portal2`.
