@@ -16,7 +16,7 @@ Galaxy S24 Ultra.
 | Renderer | **Direct3D 9 through DXVK on Vulkan (Turnip), default** since 6 Dec; OpenGL ES (togl -> gl4es) as fallback. See "Vulkan renderer". |
 | Lighting bug (19) | **Gone with DXVK** (GLaDOS eye, dark walls; reported by the person testing, 6 Dec). Still present on the OpenGL fallback. |
 | Performance | Native 2960x1848: GLaDOS wake-up scene 35 FPS (GPU-bound, thermally throttled); 3/5-1/2 resolution with GSR 1: 58-63. Gel no longer drops to ~10 FPS. See "Vulkan renderer". |
-| Sharp HUD | **Works** with `P2_RENDER_SCALE` (25 Dec, off by default): HUD, menus and text at the full screen size over a smaller scene. Crosshair at its native size (smaller, expected); open portals, water and gel not checked yet. See "Render scale". |
+| Sharp HUD | **Works** (25 Dec, off by default; button in the game's menus): HUD, menus and text at the full screen size over a smaller scene. Crosshair at its native size (smaller, expected); open portals, water and gel not checked yet. See "Render scale". |
 | Not done | touch controls, AA plan, FSR 1 option, CPU overhead work, frame generation, OpenGL fallback re-test, pause/resume. |
 
 Everything marked "believed" below was reasoned from the source or the logs and not confirmed.
@@ -353,7 +353,20 @@ starts at 791 MHz and throttles to 421-640 within seconds. At 1/2 the main threa
 
 **Render scale: sharp HUD over a smaller scene (25 Dec, off by default)**
 Portal 2 has one resolution for everything, so below native its letters are made for the small size and
-then enlarged. `P2_RENDER_SCALE=0.5` in env.txt (0.25 to 0.99) separates the two:
+then enlarged. The render scale separates the two.
+
+*Switch:* the "Sharp HUD" button, top right while the game shows a menu (touch or mouse; not reachable with a
+controller). It applies at once, also inside a level, and is remembered in `sharp_hud.txt` (data folder,
+`on 1480 924`). While it is on, the resolution chosen in Options > Video becomes the size of the scene and the
+game itself goes back to the size of the screen, which is what that menu then shows; switched off, the game
+returns to the scene's size. At native resolution it changes nothing until a lower one is chosen.
+`P2_RENDER_SCALE=0.5` in env.txt (0.25 to 0.99) turns it on for a launch without the button. Code:
+`runtime/android/display_android.c` (state; runs `mat_setvideomode` through `exec p2_sharp_hud`), button in
+`P2Activity` (`tools/android_apk.py`). game.log: `sharp HUD: on, scene 1480x924, game 2960x1848`.
+Checked on the tablet: on and off in the main menu and in a level, another scene size (by console
+command), and both kept after a restart. Not checked: choosing the size in the Video menu itself.
+
+*How it works:*
 1. The game starts at the screen size (the saved resolution is ignored) and lays out its HUD, menus and
    fonts for it.
 2. DXVK gives every render target and depth buffer of the back buffer's size a smaller image
@@ -374,7 +387,8 @@ the scene until 30 frames in a row are clean (seen on an early screen at startup
 * **Not checked**: open portals, water, gel, videos, long play. Effects that use pixel positions (vPos) could
   be misplaced, since DXVK does not convert those. Locking or uploading to a scaled surface is refused
   (game.log: `Not supported with a render scale`); not seen so far.
-* The game may save the full resolution in video.txt; after removing `P2_RENDER_SCALE`, check Options > Video.
+* While on, video.txt holds the full resolution. After removing `P2_RENDER_SCALE` or `sharp_hud.txt` by hand,
+  check Options > Video (the button restores it by itself).
 
 `P2_HUD=native` without a render scale only does step 3. The letters are still made for the small size, and
 the text is **softer** than with GSR: not recommended, off by default.
@@ -426,8 +440,7 @@ overhead (`rt_guest_poll`, TLS descriptor resolver, PLT, `rt_lookup`, `rt_dispat
 1. CPU: reduce the port overhead above, then look at the translated code.
 2. A 40 FPS lock, then optionally frame generation from finished frames (40 x 3 = 120 Hz); cost on
    this GPU unknown, adds input delay.
-3. Render scale: check open portals, water and gel; then a launcher or menu setting and perhaps on by
-   default. AA: 2x MSAA is enough (measured above); SMAA was dropped, it softens what GSR gets.
+3. Render scale: check open portals, water and gel; then perhaps on by default. AA: 2x MSAA is enough (measured above); SMAA was dropped, it softens what GSR gets.
 4. Cheap GPU measurements: Turnip `TU_DEBUG=gmem` vs `sysmem`, `P2_D3D9_VENDOR_ID=5143`,
    `r_portal_stencil_depth 1`; and why the GPU sometimes stays at 492 MHz while cool.
 5. FSR 1 as an option. Temporal upscalers need motion vectors the game does not produce (they could

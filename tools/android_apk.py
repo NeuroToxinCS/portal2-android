@@ -68,6 +68,7 @@ ACTIVITY = '''package {package};
 
 import android.os.Build;
 import android.os.Bundle;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -104,10 +105,17 @@ public class P2Activity extends SDLActivity {{
         if (mLayout == null) return;
         float dp = getResources().getDisplayMetrics().density;
         sharp = new TextView(this);
-        sharp.setTextColor(0xffffffff); sharp.setTextSize(14); sharp.setBackgroundColor(0xa0202020);
-        sharp.setPadding((int) (16 * dp), (int) (10 * dp), (int) (16 * dp), (int) (10 * dp));
+        sharp.setTextColor(0xffffffff); sharp.setTextSize(20); sharp.setBackgroundColor(0xa0202020);
+        sharp.setPadding((int) (20 * dp), (int) (14 * dp), (int) (20 * dp), (int) (14 * dp));
         sharp.setFocusable(false); sharp.setVisibility(View.GONE);
-        sharp.setOnClickListener(v -> {{ sharpHudText(true); sharp.setText("Switching..."); }});
+        // Touch and mouse only, never the keyboard or the controller.
+        sharp.setOnTouchListener((view, event) -> {{
+            if (event.getAction() == MotionEvent.ACTION_UP && event.getX() >= 0 && event.getY() >= 0
+                && event.getX() < view.getWidth() && event.getY() < view.getHeight()) {{
+                sharpHudText(true); sharp.setText("Switching...");
+            }}
+            return true;
+        }});
         RelativeLayout.LayoutParams place = new RelativeLayout.LayoutParams(
             RelativeLayout.LayoutParams.WRAP_CONTENT, RelativeLayout.LayoutParams.WRAP_CONTENT);
         place.addRule(RelativeLayout.ALIGN_PARENT_RIGHT); place.addRule(RelativeLayout.ALIGN_PARENT_TOP);
