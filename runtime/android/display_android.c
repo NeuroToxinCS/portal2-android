@@ -25,6 +25,7 @@ int rt_ios_game_ui_visible(void);                // runtime/ios/game_state.c
 void rt_ios_run_command(const char *line);
 
 #define COMMANDS "p2_sharp_hud"
+#define FPS_COMMANDS "p2_fps_limit"
 static int loaded, on, scene_w, scene_h;         // scene 0: size of the screen
 static int target_w, target_h, failures;         // mode change under way
 static uint64_t target_time;
@@ -42,16 +43,22 @@ static void save(void) {
     fprintf(f, "%s %d %d\n", on ? "on" : "off", scene_w, scene_h);
     fclose(f);
 }
-static int write_commands(int w, int h) {
+// Settings and mode changes go through a cfg file and `exec`: rt_ios_run_command runs commands only.
+static int write_cfg(const char *cfg, const char *text) {
     char name[256], path[1024];
     const rt_ios_game *game = rt_ios_current_game();
-    snprintf(name, sizeof(name), "%s/%s/cfg/" COMMANDS ".cfg", game->userdata, game->mod);
+    snprintf(name, sizeof(name), "%s/%s/cfg/%s.cfg", game->userdata, game->mod, cfg);
     data_path(path, sizeof(path), name);
     FILE *f = fopen(path, "w");
-    if (!f) { fprintf(stderr, "sharp HUD: cannot write %s\n", path); return 0; }
-    if (w) fprintf(f, "mat_setvideomode %d %d 0\nmat_savechanges\n", w, h);
+    if (!f) { fprintf(stderr, "display: cannot write %s\n", path); return 0; }
+    fputs(text, f);
     fclose(f);
     return 1;
+}
+static int write_commands(int w, int h) {
+    char text[96] = "";
+    if (w) snprintf(text, sizeof(text), "mat_setvideomode %d %d 0\nmat_savechanges\n", w, h);
+    return write_cfg(COMMANDS, text);
 }
 // Smaller than the screen, same shape (within 1%).
 static int scaled_size(int w, int h, const int screen[2]) {
@@ -88,12 +95,59 @@ static void change_mode(int w, int h) {
     rt_ios_run_command("exec " COMMANDS);
 }
 
+// ---------------------------------------------------------- frame rate limit
+// The game's own fps_max, 60 unless changed: a 120 Hz screen would otherwise run the
+// game at up to 120. The second button goes through 30, 40, 60, the rate of the
+// screen when higher, and Off (fps_max 0: vsync still holds it at that rate); the choice is kept in fps_limit.txt. fps_max in the console works as usual,
+// until the next start. P2_IOS_MAX_FPS sets the limit for one launch.
+static atomic_int fps_limit = -1, fps_wanted, fps_ready;   // -1: not read yet, 0: off
+
+static int screen_rate(void) {
+    SDL_DisplayMode mode;
+    return !SDL_GetCurrentDisplayMode(0, &mode) && mode.refresh_rate > 60 ? mode.refresh_rate : 60;
+}
+int rt_android_fps_limit(void) {
+    int fps = atomic_load(&fps_limit);
+    if (fps >= 0) return fps;
+    fps = 60;
+    char path[1024];
+    const char *value = getenv("P2_IOS_MAX_FPS");
+    if (value) fps = atoi(value);
+    data_path(path, sizeof(path), "fps_limit.txt");
+    FILE *f = value ? NULL : fopen(path, "r");
+    if (f) {
+        if (fscanf(f, "%d", &fps) != 1) fps = 60;
+        fclose(f);
+    }
+    if (fps && (fps < 20 || fps > 500)) fps = 60;
+    atomic_store(&fps_limit, fps);
+    return fps;
+}
+static void fps_poll(void) {
+    atomic_store(&fps_ready, 1);
+    if (!atomic_exchange(&fps_wanted, 0)) return;
+    int now = rt_android_fps_limit(), top = screen_rate();
+    const int steps[] = {30, 40, 60, top};
+    int next = now ? 0 : steps[0];   // Off after the last step, then the first again
+    for (unsigned i = 0; i < sizeof(steps) / sizeof(*steps); ++i)
+        if (now && steps[i] > now) { next = steps[i]; break; }
+    atomic_store(&fps_limit, next);
+    char path[1024], line[32];
+    data_path(path, sizeof(path), "fps_limit.txt");
+    FILE *f = fopen(path, "w");
+    if (f) { fprintf(f, "%d\n", next); fclose(f); }
+    snprintf(line, sizeof(line), "fps_max %d\n", next);
+    fprintf(stderr, "frame rate limit: %d\n", next);
+    if (write_cfg(FPS_COMMANDS, line)) rt_ios_run_command("exec " FPS_COMMANDS);
+}
+
 // Game thread, guest lock held, from SDL_PollEvent (sdl_android.c).
 void rt_android_display_poll(void) {
     static uint64_t next;
     uint64_t now = SDL_GetTicks64();
     if (now < next) return;
     next = now + 100;
+    fps_poll();
     int back[2], screen[2];
     if (!rt_dxvk_sizes(back, screen)) return;
 
@@ -150,15 +204,28 @@ static jstring JNICALL sharp_hud(JNIEnv *env, jobject activity, jboolean toggle)
              atomic_load(&shown_w), atomic_load(&shown_h));
     return (*env)->NewStringUTF(env, text);
 }
+static jstring JNICALL fps_button(JNIEnv *env, jobject activity, jboolean toggle) {
+    (void)activity;
+    if (!atomic_load(&fps_ready)) return NULL;
+    if (toggle) atomic_store(&fps_wanted, 1);
+    if (!rt_ios_game_ui_visible()) return NULL;
+    char text[48];
+    int fps = atomic_load(&fps_limit);
+    if (fps) snprintf(text, sizeof(text), "FPS limit: %d", fps);
+    else snprintf(text, sizeof(text), "FPS limit: Off");
+    return (*env)->NewStringUTF(env, text);
+}
 // From android/main_android.c, before the engine starts.
 void rt_android_display_init(void) {
-    write_commands(0, 0);   // the file exists before the engine looks at the folder
+    write_commands(0, 0);   // the files exist before the engine looks at the folder
+    write_cfg(FPS_COMMANDS, "");
     JNIEnv *env = SDL_AndroidGetJNIEnv();
     jobject activity = SDL_AndroidGetActivity();
     if (!env || !activity) return;
-    static const JNINativeMethod methods[] = {{"sharpHud", "(Z)Ljava/lang/String;", (void *)sharp_hud}};
+    static const JNINativeMethod methods[] = {{"sharpHud", "(Z)Ljava/lang/String;", (void *)sharp_hud},
+                                              {"fpsLimit", "(Z)Ljava/lang/String;", (void *)fps_button}};
     jclass type = (*env)->GetObjectClass(env, activity);
-    if (!type || (*env)->RegisterNatives(env, type, methods, 1)) {
+    if (!type || (*env)->RegisterNatives(env, type, methods, 2)) {
         (*env)->ExceptionClear(env);
         fprintf(stderr, "sharp HUD: no button (RegisterNatives failed)\n");
     }

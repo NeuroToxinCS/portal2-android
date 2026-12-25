@@ -413,8 +413,10 @@ upscaled too, unless Sharp HUD (the render scale, next section) is on. game.log:
   `P2_UPSCALER_SHARPNESS=1.0..2.0` (default 2); `P2_UPSCALER_LIVE=<file>` holding
   `<mode> [sharpness] [native|scaled]` (the last word is `P2_HUD`), re-read every second, to compare
   while playing.
-* Frame rate: at most 60 FPS on every screen. `P2_IOS_MAX_FPS=120` in env.txt raises it, 30 or 40 lowers it (up to
-  0.1.1 a 120 Hz screen ran at up to 120 with Vulkan). `fps_max` in the game's console can only lower it further.
+* Frame rate: the "FPS limit" button in the game's menus (touch or mouse) goes through 30, 40, 60, the rate of the
+  screen when higher, and Off. It sets the game's own `fps_max` and is kept in `fps_limit.txt`; 60 unless changed (up
+  to 0.1.1 a 120 Hz screen ran at up to 120). `fps_max` typed in the console works until the next start.
+  `P2_IOS_MAX_FPS` in env.txt sets it for each launch (0: off).
 * Resolution: Options > Video. With Vulkan the saved value (`update/cfg/video.txt`) is now used at
   launch; before, the port always forced the screen size.
 

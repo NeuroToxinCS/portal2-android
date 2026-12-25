@@ -1,5 +1,5 @@
-// Plafond d'images par seconde (power_ios.h). P2_IOS_MAX_FPS (30, 40, 60, 120) ; 60 par
-// défaut. OpenGL : gl_android.c ; Vulkan : dxvk.maxFrameRate (dxvk_android.c).
+// Plafond d'images par seconde (power_ios.h). P2_IOS_MAX_FPS (30, 40, 60) ; 60 par
+// défaut, ce qui ne bride rien (l'écran du téléphone cadence la présentation).
 #include <stdlib.h>
 #include "env_ios.h"
 #include "power_ios.h"

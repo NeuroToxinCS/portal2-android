@@ -253,6 +253,15 @@ int main(int argc, char **argv) {
             fprintf(stderr, "[android] résolution %dx%d\n", w, h);
         }
     }
+    // Frame rate limit chosen with the menu button (runtime/android/display_android.c).
+    int fps_given = 0;
+    for (int i = 1; i < count; ++i) fps_given |= !strcmp(arguments[i], "+fps_max");
+    if (!fps_given && count + 2 < 256) {
+        int rt_android_fps_limit(void);
+        char value[16];
+        snprintf(value, sizeof(value), "%d", rt_android_fps_limit());
+        push("+fps_max"); push(value);
+    }
     arguments[count] = NULL;
     fprintf(stderr, "[android] %d arguments :", count);
     for (int i = 0; i < count; ++i) fprintf(stderr, " %s", arguments[i]);

@@ -74,6 +74,7 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 import org.libsdl.app.SDLActivity;
@@ -91,42 +92,53 @@ public class P2Activity extends SDLActivity {{
             : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         getWindow().setAttributes(attributes);
         immersive();
-        addSharpHudButton();
+        addMenuButtons();
     }}
 
-    // Sharp HUD switch, shown while the game shows a menu (runtime/android/display_android.c).
-    // Never focused: the keyboard and the controller stay with the game.
+    // Buttons shown while the game shows a menu (runtime/android/display_android.c): Sharp HUD and
+    // the frame rate limit. Never focused: the keyboard and the controller stay with the game.
     native String sharpHud(boolean toggle);   // text of the button, null: hidden
-    TextView sharp;
-    String sharpHudText(boolean toggle) {{
-        try {{ return sharpHud(toggle); }} catch (UnsatisfiedLinkError e) {{ return null; }}   // game not started yet
-    }}
-    void addSharpHudButton() {{
+    native String fpsLimit(boolean toggle);
+    interface Switch {{ String text(boolean toggle); }}
+    void addMenuButtons() {{
         if (mLayout == null) return;
         float dp = getResources().getDisplayMetrics().density;
-        sharp = new TextView(this);
-        sharp.setTextColor(0xffffffff); sharp.setTextSize(20); sharp.setBackgroundColor(0xa0202020);
-        sharp.setPadding((int) (20 * dp), (int) (14 * dp), (int) (20 * dp), (int) (14 * dp));
-        sharp.setFocusable(false); sharp.setVisibility(View.GONE);
-        // Touch and mouse only, never the keyboard or the controller.
-        sharp.setOnTouchListener((view, event) -> {{
-            if (event.getAction() == MotionEvent.ACTION_UP && event.getX() >= 0 && event.getY() >= 0
-                && event.getX() < view.getWidth() && event.getY() < view.getHeight()) {{
-                sharpHudText(true); sharp.setText("Switching...");
-            }}
-            return true;
-        }});
+        LinearLayout column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        addMenuButton(column, dp, this::sharpHud);
+        addMenuButton(column, dp, this::fpsLimit);
         RelativeLayout.LayoutParams place = new RelativeLayout.LayoutParams(
             RelativeLayout.LayoutParams.WRAP_CONTENT, RelativeLayout.LayoutParams.WRAP_CONTENT);
         place.addRule(RelativeLayout.ALIGN_PARENT_RIGHT); place.addRule(RelativeLayout.ALIGN_PARENT_TOP);
         place.setMargins(0, (int) (24 * dp), (int) (24 * dp), 0);
-        mLayout.addView(sharp, place);
-        sharp.postDelayed(new Runnable() {{
+        mLayout.addView(column, place);
+    }}
+    void addMenuButton(LinearLayout column, float dp, Switch action) {{
+        Switch safe = toggle -> {{
+            try {{ return action.text(toggle); }} catch (UnsatisfiedLinkError e) {{ return null; }}   // game not started yet
+        }};
+        TextView button = new TextView(this);
+        button.setTextColor(0xffffffff); button.setTextSize(20); button.setBackgroundColor(0xa0202020);
+        button.setPadding((int) (20 * dp), (int) (14 * dp), (int) (20 * dp), (int) (14 * dp));
+        button.setFocusable(false); button.setVisibility(View.GONE);
+        // Touch and mouse only, never the keyboard or the controller.
+        button.setOnTouchListener((view, event) -> {{
+            if (event.getAction() == MotionEvent.ACTION_UP && event.getX() >= 0 && event.getY() >= 0
+                && event.getX() < view.getWidth() && event.getY() < view.getHeight()) {{
+                safe.text(true); button.setText("Switching...");
+            }}
+            return true;
+        }});
+        LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        size.setMargins(0, 0, 0, (int) (12 * dp));
+        column.addView(button, size);
+        button.postDelayed(new Runnable() {{
             public void run() {{
-                String text = sharpHudText(false);
-                sharp.setVisibility(text != null ? View.VISIBLE : View.GONE);
-                if (text != null && !text.contentEquals(sharp.getText())) sharp.setText(text);
-                sharp.postDelayed(this, 700);
+                String text = safe.text(false);
+                button.setVisibility(text != null ? View.VISIBLE : View.GONE);
+                if (text != null && !text.contentEquals(button.getText())) button.setText(text);
+                button.postDelayed(this, 700);
             }}
         }}, 700);
     }}
