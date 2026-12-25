@@ -197,7 +197,7 @@ void d3d9_manual_IDirect3DTexture9_LockRect(CPU *c, void *self, uint32_t a) {
     void *rect = d3d9_in(c, g_rect, 16);
     int32_t hr = ((int32_t (*)(void *, uint32_t, void *, void *, uint32_t))D3D9_VTBL(self)[19])(self, level, ph, rect, flags);
     uint32_t desc[8] = {0};
-    if (hr >= 0) ((LevelDesc)D3D9_VTBL(self)[17])(self, level, desc);
+    if (hr >= 0 && h.pBits && !in_guest(h.pBits)) ((LevelDesc)D3D9_VTBL(self)[17])(self, level, desc);
     c->eax = (uint32_t)rect_finish(c, self, level, hr, &h, desc, g_rect, flags, g_locked, unlock_texture, level, 0);
 }
 void d3d9_manual_IDirect3DTexture9_UnlockRect(CPU *c, void *self, uint32_t a) {
@@ -211,7 +211,7 @@ void d3d9_manual_IDirect3DCubeTexture9_LockRect(CPU *c, void *self, uint32_t a) 
     void *rect = d3d9_in(c, g_rect, 16);
     int32_t hr = ((int32_t (*)(void *, uint32_t, uint32_t, void *, void *, uint32_t))D3D9_VTBL(self)[19])(self, face, level, ph, rect, flags);
     uint32_t desc[8] = {0};
-    if (hr >= 0) ((LevelDesc)D3D9_VTBL(self)[17])(self, level, desc);
+    if (hr >= 0 && h.pBits && !in_guest(h.pBits)) ((LevelDesc)D3D9_VTBL(self)[17])(self, level, desc);
     c->eax = (uint32_t)rect_finish(c, self, level | face << 16, hr, &h, desc, g_rect, flags, g_locked, unlock_cube, face, level);
 }
 void d3d9_manual_IDirect3DCubeTexture9_UnlockRect(CPU *c, void *self, uint32_t a) {
@@ -225,7 +225,7 @@ void d3d9_manual_IDirect3DSurface9_LockRect(CPU *c, void *self, uint32_t a) {
     void *rect = d3d9_in(c, g_rect, 16);
     int32_t hr = ((int32_t (*)(void *, void *, void *, uint32_t))D3D9_VTBL(self)[13])(self, ph, rect, flags);
     uint32_t desc[8] = {0};
-    if (hr >= 0) ((Desc)D3D9_VTBL(self)[12])(self, desc);
+    if (hr >= 0 && h.pBits && !in_guest(h.pBits)) ((Desc)D3D9_VTBL(self)[12])(self, desc);
     c->eax = (uint32_t)rect_finish(c, self, 0, hr, &h, desc, g_rect, flags, g_locked, unlock_surface, 0, 0);
 }
 void d3d9_manual_IDirect3DSurface9_UnlockRect(CPU *c, void *self, uint32_t a) {
@@ -262,7 +262,7 @@ void d3d9_manual_IDirect3DVolumeTexture9_LockBox(CPU *c, void *self, uint32_t a)
     void *box = d3d9_in(c, g_box, 24);
     int32_t hr = ((int32_t (*)(void *, uint32_t, void *, void *, uint32_t))D3D9_VTBL(self)[19])(self, level, ph, box, flags);
     uint32_t desc[7] = {0};
-    if (hr >= 0) ((LevelDesc)D3D9_VTBL(self)[17])(self, level, desc);
+    if (hr >= 0 && h.pBits && !in_guest(h.pBits)) ((LevelDesc)D3D9_VTBL(self)[17])(self, level, desc);
     c->eax = (uint32_t)box_finish(c, self, level, hr, &h, desc, g_box, flags, g_locked, unlock_volume_texture, level);
 }
 void d3d9_manual_IDirect3DVolumeTexture9_UnlockBox(CPU *c, void *self, uint32_t a) {
@@ -276,7 +276,7 @@ void d3d9_manual_IDirect3DVolume9_LockBox(CPU *c, void *self, uint32_t a) {
     void *box = d3d9_in(c, g_box, 24);
     int32_t hr = ((int32_t (*)(void *, void *, void *, uint32_t))D3D9_VTBL(self)[9])(self, ph, box, flags);
     uint32_t desc[7] = {0};
-    if (hr >= 0) ((Desc)D3D9_VTBL(self)[8])(self, desc);
+    if (hr >= 0 && h.pBits && !in_guest(h.pBits)) ((Desc)D3D9_VTBL(self)[8])(self, desc);
     c->eax = (uint32_t)box_finish(c, self, 0, hr, &h, desc, g_box, flags, g_locked, unlock_volume, 0);
 }
 void d3d9_manual_IDirect3DVolume9_UnlockBox(CPU *c, void *self, uint32_t a) {

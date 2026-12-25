@@ -87,8 +87,11 @@ def tool(script, *arguments, what):
 # ---------------------------------------------------------------- downloads
 
 def digest(path, algorithm='sha256'):
+    value = hashlib.new(algorithm)   # not hashlib.file_digest: the tests also run on Python 3.9
     with open(path, 'rb') as file:
-        return hashlib.file_digest(file, algorithm).hexdigest()
+        while chunk := file.read(1 << 20):
+            value.update(chunk)
+    return value.hexdigest()
 
 
 def download(url, target, expected, algorithm='sha256'):
