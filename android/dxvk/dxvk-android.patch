@@ -1,8 +1,8 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..2935261 100644
+index bbfaee0..b2eccfd 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -20,6 +20,11 @@
+@@ -20,6 +20,12 @@
      Direct3D9ForceHybridEnumeration;
      Direct3DCreate9On12;
      Direct3DCreate9On12Ex;
@@ -11,6 +11,7 @@ index bbfaee0..2935261 100644
 +    dxvk_android_set_upscaler;
 +    dxvk_android_set_native_hud;
 +    dxvk_android_set_render_scale;
++    dxvk_android_get_back_buffer;
  
    local:
      *;
@@ -997,7 +998,7 @@ index b139e12..aeafaab 100644
      HANDLE      m_hbitmap = nullptr;
  
 diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
-index 452f131..684c754 100644
+index 452f131..3d3080e 100644
 --- a/src/d3d9/d3d9_swapchain.cpp
 +++ b/src/d3d9/d3d9_swapchain.cpp
 @@ -1,3 +1,4 @@
@@ -1217,7 +1218,7 @@ index 452f131..684c754 100644
      // Create new back buffer
      D3D9_COMMON_TEXTURE_DESC desc;
      desc.Width              = std::max(m_presentParams.BackBufferWidth,  1u);
-@@ -1492,3 +1650,19 @@ namespace dxvk {
+@@ -1492,3 +1650,26 @@ namespace dxvk {
    }
  
  }
@@ -1235,6 +1236,13 @@ index 452f131..684c754 100644
 +extern "C" __attribute__((visibility("default")))
 +void dxvk_android_set_render_scale(float scale) {
 +  dxvk::D3D9RenderScale::setting.store(scale >= 0.25f && scale < 1.0f ? scale : 1.0f);
++}
++
++// Size of the back buffer as the game asked for it (0 before there is one)
++extern "C" __attribute__((visibility("default")))
++void dxvk_android_get_back_buffer(uint32_t* size) {
++  size[0] = dxvk::D3D9RenderScale::width;
++  size[1] = dxvk::D3D9RenderScale::height;
 +}
 +#endif
 diff --git a/src/d3d9/d3d9_swapchain.h b/src/d3d9/d3d9_swapchain.h

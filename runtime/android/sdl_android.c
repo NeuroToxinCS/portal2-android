@@ -17,6 +17,7 @@ char rt_android_exe[PATH_MAX];
 
 void rt_android_gl_attributes(void);          // gl_android.c
 void rt_ios_touch_controls_attach(SDL_Window *window);   // touch_android.c
+void rt_android_display_poll(void);           // display_android.c
 void rt_ios_game_state_poll(void);            // runtime/ios/game_state.c
 
 float rt_ios_render_scale(void) { return 1.0f; }
@@ -57,6 +58,7 @@ void rt_ios_warp_mouse_in_window(SDL_Window *window, int x, int y) { SDL_WarpMou
 
 int rt_ios_poll_event(SDL_Event *event) {
     rt_ios_pause_while_inactive();
+    rt_android_display_poll();
     rt_ios_game_state_poll();   // menus/chargement ou partie (game_state.c)
     return SDL_PollEvent(event);
 }

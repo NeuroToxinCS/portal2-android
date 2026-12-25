@@ -73,6 +73,8 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.widget.RelativeLayout;
+import android.widget.TextView;
 import org.libsdl.app.SDLActivity;
 
 public class P2Activity extends SDLActivity {{
@@ -88,6 +90,37 @@ public class P2Activity extends SDLActivity {{
             : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         getWindow().setAttributes(attributes);
         immersive();
+        addSharpHudButton();
+    }}
+
+    // Sharp HUD switch, shown while the game shows a menu (runtime/android/display_android.c).
+    // Never focused: the keyboard and the controller stay with the game.
+    native String sharpHud(boolean toggle);   // text of the button, null: hidden
+    TextView sharp;
+    String sharpHudText(boolean toggle) {{
+        try {{ return sharpHud(toggle); }} catch (UnsatisfiedLinkError e) {{ return null; }}   // game not started yet
+    }}
+    void addSharpHudButton() {{
+        if (mLayout == null) return;
+        float dp = getResources().getDisplayMetrics().density;
+        sharp = new TextView(this);
+        sharp.setTextColor(0xffffffff); sharp.setTextSize(14); sharp.setBackgroundColor(0xa0202020);
+        sharp.setPadding((int) (16 * dp), (int) (10 * dp), (int) (16 * dp), (int) (10 * dp));
+        sharp.setFocusable(false); sharp.setVisibility(View.GONE);
+        sharp.setOnClickListener(v -> {{ sharpHudText(true); sharp.setText("Switching..."); }});
+        RelativeLayout.LayoutParams place = new RelativeLayout.LayoutParams(
+            RelativeLayout.LayoutParams.WRAP_CONTENT, RelativeLayout.LayoutParams.WRAP_CONTENT);
+        place.addRule(RelativeLayout.ALIGN_PARENT_RIGHT); place.addRule(RelativeLayout.ALIGN_PARENT_TOP);
+        place.setMargins(0, (int) (24 * dp), (int) (24 * dp), 0);
+        mLayout.addView(sharp, place);
+        sharp.postDelayed(new Runnable() {{
+            public void run() {{
+                String text = sharpHudText(false);
+                sharp.setVisibility(text != null ? View.VISIBLE : View.GONE);
+                if (text != null && !text.contentEquals(sharp.getText())) sharp.setText(text);
+                sharp.postDelayed(this, 700);
+            }}
+        }}, 700);
     }}
 
     @Override

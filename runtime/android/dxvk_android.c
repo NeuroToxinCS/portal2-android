@@ -234,13 +234,22 @@ static void apply_upscaler(const char *name, const char *sharp) {
     fprintf(stderr, "upscaler: %s, sharpness %.2f\n", mode == 0 ? "bilinear" : mode == 1 ? "gsr" : "split", sharpness);
 }
 
-// P2_RENDER_SCALE = 0.25 to 0.99: the game runs at the size of the screen (sharp
-// HUD, menus and text), DXVK renders the scene at that fraction of it and
-// enlarges it with GSR 1. Unset: the resolution of Options > Video, for all.
-float rt_android_render_scale(void) {
-    const char *value = getenv("P2_RENDER_SCALE");
-    float scale = value ? strtof(value, NULL) : 1.0f;
-    return scale >= 0.25f && scale < 1.0f ? scale : 1.0f;
+// Render scale: the game runs at the size of the screen (sharp HUD, menus and
+// text), DXVK renders the scene at a fraction of it and enlarges it with GSR 1.
+// The setting is in display_android.c (button in the menus, P2_RENDER_SCALE).
+float rt_android_render_scale(int screen_w);
+static void (*set_render_scale)(float);
+static void (*get_back_buffer)(uint32_t *);
+static int screen_size[2];
+
+void rt_dxvk_set_render_scale(float scale) { if (set_render_scale) set_render_scale(scale); }
+int rt_dxvk_sizes(int back[2], int screen[2]) {
+    uint32_t size[2] = {0, 0};
+    if (!get_back_buffer || !set_render_scale || !screen_size[0]) return 0;
+    get_back_buffer(size);
+    back[0] = (int)size[0]; back[1] = (int)size[1];
+    screen[0] = screen_size[0]; screen[1] = screen_size[1];
+    return back[0] > 0;
 }
 
 // P2_HUD = scaled (default, upscaled with the scene) or native: drawn at the
@@ -280,9 +289,10 @@ static void init_upscaler(void *lib) {
     apply_upscaler(getenv("P2_UPSCALER"), getenv("P2_UPSCALER_SHARPNESS"));
     set_native_hud = (void (*)(uint32_t))dlsym(lib, "dxvk_android_set_native_hud");
     apply_native_hud(getenv("P2_HUD"));
-    void (*set_render_scale)(float) = (void (*)(float))dlsym(lib, "dxvk_android_set_render_scale");
-    float scale = rt_android_render_scale();
-    if (set_render_scale) set_render_scale(scale);
+    set_render_scale = (void (*)(float))dlsym(lib, "dxvk_android_set_render_scale");
+    get_back_buffer = (void (*)(uint32_t *))dlsym(lib, "dxvk_android_get_back_buffer");
+    float scale = rt_android_render_scale(screen_size[0]);
+    rt_dxvk_set_render_scale(scale);
     if (scale < 1.0f) fprintf(stderr, "render scale: %.2f\n", scale);
     const char *live = getenv("P2_UPSCALER_LIVE");
     pthread_t thread;
@@ -325,6 +335,7 @@ int d3d9metal_init(const D3D9MetalHost *host) {
             if (!dup && w >= 640 && h >= 480) { list[count][0] = w; list[count][1] = h; list[count++][2] = host->modes[0].refresh_hz; }
         }
         set_modes(&list[0][0], count);
+        screen_size[0] = (int)host->modes[0].width; screen_size[1] = (int)host->modes[0].height;
         fprintf(stderr, "dxvk: %u display modes:", count);
         for (uint32_t i = 0; i < count; ++i) fprintf(stderr, " %ux%u", list[i][0], list[i][1]);
         fputc('\n', stderr);
@@ -349,4 +360,7 @@ int32_t Direct3DCreate9Ex(unsigned sdk_version, void **out) {
     if (!dxvk_create_ex) { if (out) *out = NULL; return (int32_t)0x8876086a; }   // D3DERR_NOTAVAILABLE
     return dxvk_create_ex(sdk_version, out);
 }
+#else
+int rt_dxvk_sizes(int back[2], int screen[2]) { (void)back; (void)screen; return 0; }
+void rt_dxvk_set_render_scale(float scale) { (void)scale; }
 #endif

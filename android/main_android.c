@@ -129,8 +129,8 @@ static void import_tree(const char *from, const char *to) {
 // DXVK then upscales. OpenGL keeps the screen size (it would draw in a corner).
 void rt_android_use_saved_size(void) {
     if (!auto_width || !auto_height) return;
-    extern float rt_android_render_scale(void) __attribute__((weak));   // absent without DXVK
-    if (rt_android_render_scale && rt_android_render_scale() < 1.0f) return;   // the scene is scaled by DXVK instead
+    float rt_android_render_scale(int screen_w);   // runtime/android/display_android.c
+    if (rt_android_render_scale(atoi(auto_width)) < 1.0f) return;   // sharp HUD: DXVK scales the scene instead
     const char *user = NULL;
     for (int i = 1; i + 1 < count; ++i) if (!strcmp(arguments[i], "--user-dir")) user = arguments[i + 1];
     char path[PATH_MAX], line[256];
@@ -256,6 +256,8 @@ int main(int argc, char **argv) {
     fprintf(stderr, "[android] %d arguments :", count);
     for (int i = 0; i < count; ++i) fprintf(stderr, " %s", arguments[i]);
     fputc('\n', stderr);
+    void rt_android_display_init(void);
+    rt_android_display_init();
     int result = p2_main(count, arguments);
     fprintf(stderr, "[android] p2_main a rendu %d\n", result);
     return result;

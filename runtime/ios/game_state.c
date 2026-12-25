@@ -166,6 +166,10 @@ static void run_console_command(CPU *c, const char *line) {
     if (bits & 2) rt_invoke(c, callback, &command, 1); else rt_invoke(c, callback, NULL, 0);
     rt_free(command);
 }
+void rt_ios_run_command(const char *line) {   // thread du jeu, verrou invité tenu
+    CPU *c = rt_foreign_thread_attach();
+    if (c) run_console_command(c, line);
+}
 // P2_IOS_AUTOEXEC="var=valeur;commande args;pause 2;…" : exécuté 5 s après la
 // première entrée en partie (banc : sv_cheats=1;cmd setpos …;cmd setang …) ;
 // « pause N » attend N secondes avant la suite.
