@@ -11,7 +11,7 @@ Galaxy S24 Ultra.
 |---|---|
 | Builds | **Yes.** NDK 30, API 29 (native ELF TLS; was 28), arm64-v8a. `libmain.so` ~285 MB stripped, APK ~306 MB with DXVK + Turnip. |
 | Installs and starts | **Yes**, on the Galaxy Tab S8 Ultra (Android 16). Not yet tried on the S24 Ultra. |
-| Gets to | **the main menu and in-game** (reported by the person running it on the Tab S8 Ultra; not seen by the author), with the MP3 voices working once the Miles plugins are on the phone. |
+| Gets to | **the end of the game**: the person testing finished all of Portal 2 on the Tab S8 Ultra (reported 24 Dec; not seen by the author). MP3 voices need the Miles plugins on the phone. |
 | Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17), buffer-upload stalls (18). |
 | Renderer | **Direct3D 9 through DXVK on Vulkan (Turnip), default** since 6 Dec; OpenGL ES (togl -> gl4es) as fallback. See "Vulkan renderer". |
 | Lighting bug (19) | **Gone with DXVK** (GLaDOS eye, dark walls; reported by the person testing, 6 Dec). Still present on the OpenGL fallback. |
@@ -401,7 +401,7 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
   the zips were not compared one by one.
 * **Believed, not confirmed**: troubleshooting 8 (env.txt / launch.args ignored), 10 (harmless log lines),
   the targetSdk 34 orientation reason, and why Roboto is not indexed (14).
-* **Untested**: pause/resume, controller reconnect mid-level, save/load across restarts, long sessions
+* **Untested** (the tester finished the game, but these were not checked specifically): pause/resume, controller reconnect mid-level, save/load across restarts, long sessions
   (heat, memory), Bluetooth audio, settings persistence, the Galaxy S24 Ultra.
 * **One menu freeze** (5 Dec, a build with extra controller logging) was seen once and not reproduced.
 * **Performance** (6 Dec, in play, after fix 18): 40-60 FPS on the Tab S8 Ultra at native 2960x1848,
