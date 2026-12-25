@@ -37,6 +37,9 @@ static int wants_d3d9(int first, int argc, char **argv) {
     else if (request < 0) fputs("renderer: OpenGL (P2_RENDERER)\n", stderr);
     else if (!given) fputs(request > 0 ? "renderer: P2_RENDERER=d3d9 but libd3d9metal is missing or failed to initialize, staying on OpenGL\n"
                                        : "renderer: OpenGL (no usable libd3d9metal)\n", stderr);
+#ifdef __ANDROID__
+    if (plan > 0) { void rt_android_use_saved_size(void); rt_android_use_saved_size(); }
+#endif
     return plan;
 }
 

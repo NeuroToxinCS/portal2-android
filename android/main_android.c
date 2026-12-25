@@ -36,6 +36,8 @@ int p2_main(int argc, char **argv);
 #define TAG "p2"
 static char *arguments[256];
 static int count;
+// Values of the -w/-h added below (screen size), or NULL if launch.args gave its own.
+static char *auto_width, *auto_height;
 static void push(const char *value) { if (count < 255) arguments[count++] = strdup(value); }
 
 static void read_lines(const char *text, void (*each)(const char *line)) {
@@ -120,6 +122,33 @@ static void import_tree(const char *from, const char *to) {
         else if (++imported_files % 100 == 0) __android_log_print(ANDROID_LOG_INFO, TAG, "import : %lld fichiers, %lld Mo", imported_files, imported_bytes >> 20);
     }
     closedir(dir);
+}
+
+// Called by src/main.c once Direct3D 9 (DXVK) is the renderer: start at the
+// resolution saved by Options > Video if it is a scaled-down screen size, which
+// DXVK then upscales. OpenGL keeps the screen size (it would draw in a corner).
+void rt_android_use_saved_size(void) {
+    if (!auto_width || !auto_height) return;
+    const char *user = NULL;
+    for (int i = 1; i + 1 < count; ++i) if (!strcmp(arguments[i], "--user-dir")) user = arguments[i + 1];
+    char path[PATH_MAX], line[256];
+    snprintf(path, sizeof(path), "%s/update/cfg/video.txt", user ? user : "");
+    FILE *f = user ? fopen(path, "r") : NULL;
+    if (!f) return;
+    int w = 0, h = 0, screen_w = atoi(auto_width), screen_h = atoi(auto_height);
+    while (fgets(line, sizeof(line), f)) {
+        sscanf(line, " \"setting.defaultres\" \"%d\"", &w);
+        sscanf(line, " \"setting.defaultresheight\" \"%d\"", &h);
+    }
+    fclose(f);
+    // Same shape as the screen (within 1%), smaller, at least a third of it: anything
+    // else (video.txt copied from a PC, another device) is ignored.
+    long long skew = (long long)w * screen_h - (long long)h * screen_w;
+    if (skew < 0) skew = -skew;
+    if (w >= screen_w || w * 3 < screen_w || h <= 0 || skew * 100 > (long long)w * screen_h) return;
+    snprintf(auto_width, strlen(auto_width) + 1, "%d", w);
+    snprintf(auto_height, strlen(auto_height) + 1, "%d", h);
+    fprintf(stderr, "[android] saved resolution %dx%d, upscaled to %dx%d\n", w, h, screen_w, screen_h);
 }
 
 int main(int argc, char **argv) {
@@ -216,8 +245,8 @@ int main(int argc, char **argv) {
         if (!present) rt_ios_render_size(&w, &h);
         if (w > 0 && h > 0) {
             char value[16];
-            push("-w"); snprintf(value, sizeof(value), "%d", w); push(value);
-            push("-h"); snprintf(value, sizeof(value), "%d", h); push(value);
+            push("-w"); snprintf(value, sizeof(value), "%d", w); push(value); auto_width = arguments[count - 1];
+            push("-h"); snprintf(value, sizeof(value), "%d", h); push(value); auto_height = arguments[count - 1];
             fprintf(stderr, "[android] résolution %dx%d\n", w, h);
         }
     }

@@ -330,6 +330,10 @@ def launch_args(game, config):
         # (an unknown GPU, low preset): portals then never show the view through them.
         # A +command runs after config.cfg, so it wins at every launch.
         words += ['+r_portal_stencil_depth', '2']
+        # Gel: with the default 4 blob threads the main thread spins on workers that
+        # cannot run (one guest thread at a time) and gel drops to ~10 FPS. The
+        # finer mesh (engine default; the detail levels set 1.4) is cheap enough.
+        words += ['+r_paintblob_max_number_of_threads', '1', '+r_paintblob_highres_cube', '0.8']
     return ['--', *words, *language.language_args(config, words)]
 
 

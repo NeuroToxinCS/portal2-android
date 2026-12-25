@@ -1,13 +1,14 @@
 diff --git a/src/d3d9/d3d9.sym b/src/d3d9/d3d9.sym
-index bbfaee0..84077d4 100644
+index bbfaee0..1dad381 100644
 --- a/src/d3d9/d3d9.sym
 +++ b/src/d3d9/d3d9.sym
-@@ -20,6 +20,8 @@
+@@ -20,6 +20,9 @@
      Direct3D9ForceHybridEnumeration;
      Direct3DCreate9On12;
      Direct3DCreate9On12Ex;
 +    dxvk_android_set_vk_loader;
 +    dxvk_android_set_modes;
++    dxvk_android_set_upscaler;
  
    local:
      *;
@@ -27,6 +28,590 @@ index 67577c5..6ee3123 100644
      , m_isSWVP             ( (BehaviorFlags & D3DCREATE_SOFTWARE_VERTEXPROCESSING) != 0 )
      , m_csThread           ( dxvkDevice, dxvkDevice->createContext() )
      , m_csChunk            ( AllocCsChunk() )
+diff --git a/src/dxvk/dxvk_swapchain_blitter.cpp b/src/dxvk/dxvk_swapchain_blitter.cpp
+index 9de9003..079b98a 100644
+--- a/src/dxvk/dxvk_swapchain_blitter.cpp
++++ b/src/dxvk/dxvk_swapchain_blitter.cpp
+@@ -4,12 +4,16 @@
+ #include <dxvk_cursor_vert.h>
+ #include <dxvk_present_frag.h>
+ #include <dxvk_present_frag_blit.h>
++#include <dxvk_present_frag_gsr.h>
+ #include <dxvk_present_frag_ms.h>
+ #include <dxvk_present_frag_ms_blit.h>
+ #include <dxvk_present_vert.h>
+ 
+ namespace dxvk {
+-  
++
++  static std::atomic<uint32_t> s_upscaler = { uint32_t(DxvkUpscaler::Bilinear) };
++  static std::atomic<float>    s_upscalerSharpness = { 2.0f };
++
+   DxvkSwapchainBlitter::DxvkSwapchainBlitter(const Rc<DxvkDevice>& device)
+   : m_device(device),
+     m_blitLayout(createBlitPipelineLayout()),
+@@ -68,6 +72,18 @@ namespace dxvk {
+     else
+       destroyHudImage();
+ 
++    // The upscaler gathers from a single-sampled image, so
++    // resolve first if the back buffer is multisampled
++    DxvkUpscaler upscaler = pickUpscaler(srcView, srcRect, dstRect);
++    Rc<DxvkImageView> blitView = srcView;
++    VkRect2D blitRect = srcRect;
++
++    if (upscaler != DxvkUpscaler::Bilinear && srcView->image()->info().sampleCount != VK_SAMPLE_COUNT_1_BIT) {
++      resolveSourceImage(ctx, srcView, srcRect);
++      blitView = m_resolveSrv;
++      blitRect.offset = { 0, 0 };
++    }
++
+     VkImageLayout renderLayout = dstView->getLayout();
+ 
+     VkImageMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
+@@ -109,7 +125,7 @@ namespace dxvk {
+     ctx->cmdBeginRendering(DxvkCmdBuffer::ExecBuffer, &renderInfo);
+ 
+     performDraw(ctx, dstView, dstRect,
+-      srcView, srcRect, composite);
++      blitView, blitRect, composite, upscaler, VK_FALSE);
+ 
+     if (!composite) {
+       if (hud)
+@@ -238,13 +254,23 @@ namespace dxvk {
+   }
+ 
+ 
++  void DxvkSwapchainBlitter::setUpscaler(
++          DxvkUpscaler        upscaler,
++          float               sharpness) {
++    s_upscalerSharpness.store(std::clamp(sharpness, 1.0f, 2.0f));
++    s_upscaler.store(uint32_t(upscaler));
++  }
++
++
+   void DxvkSwapchainBlitter::performDraw(
+     const Rc<DxvkCommandList>&ctx,
+     const Rc<DxvkImageView>&  dstView,
+           VkRect2D            dstRect,
+     const Rc<DxvkImageView>&  srcView,
+           VkRect2D            srcRect,
+-          VkBool32            composite) {
++          VkBool32            composite,
++          DxvkUpscaler        upscaler,
++          VkBool32            intermediate) {
+     VkColorSpaceKHR dstColorSpace = dstView->image()->info().colorSpace;
+     VkColorSpaceKHR srcColorSpace = srcView->image()->info().colorSpace;
+ 
+@@ -292,10 +318,11 @@ namespace dxvk {
+     key.srcIsSrgb = srcView->formatInfo()->flags.test(DxvkFormatFlag::ColorSpaceSrgb);
+     key.dstSpace = dstColorSpace;
+     key.dstFormat = dstView->info().format;
+-    key.needsGamma = m_gammaView != nullptr;
++    key.needsGamma = m_gammaView != nullptr && !intermediate;
+     key.needsBlit = dstRect.extent != srcRect.extent;
+     key.compositeHud = composite && m_hudSrv;
+     key.compositeCursor = composite && m_cursorView;
++    key.upscaler = upscaler;
+ 
+     VkPipeline pipeline = getBlitPipeline(key);
+ 
+@@ -341,6 +368,7 @@ namespace dxvk {
+     args.cursorExtent = m_cursorRect.extent;
+     args.samplerGamma = m_samplerGamma->getDescriptor().samplerIndex;
+     args.samplerCursor = cursorSampler;
++    args.upscaleSharpness = s_upscalerSharpness.load();
+ 
+     ctx->cmdBindPipeline(DxvkCmdBuffer::ExecBuffer,
+       VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+@@ -493,6 +521,146 @@ namespace dxvk {
+   }
+ 
+ 
++  DxvkUpscaler DxvkSwapchainBlitter::pickUpscaler(
++    const Rc<DxvkImageView>&          srcView,
++          VkRect2D                    srcRect,
++          VkRect2D                    dstRect) {
++    auto upscaler = DxvkUpscaler(s_upscaler.load());
++
++    // Only useful when enlarging, and only valid on gamma-encoded SDR data
++    if (dstRect.extent.width <= srcRect.extent.width
++     || dstRect.extent.height <= srcRect.extent.height
++     || srcView->image()->info().colorSpace != VK_COLOR_SPACE_SRGB_NONLINEAR_KHR
++     || srcView->formatInfo()->flags.test(DxvkFormatFlag::ColorSpaceSrgb))
++      upscaler = DxvkUpscaler::Bilinear;
++
++    if (upscaler != m_loggedUpscaler
++     || srcRect.extent != m_loggedSrcExtent
++     || dstRect.extent != m_loggedDstExtent) {
++      m_loggedUpscaler = upscaler;
++      m_loggedSrcExtent = srcRect.extent;
++      m_loggedDstExtent = dstRect.extent;
++
++      static const std::array<const char*, 3> names = {{ "off", "GSR 1", "GSR 1, split screen" }};
++
++      Logger::info(str::format("Upscaler: ", names.at(uint32_t(upscaler)), ", ",
++        srcRect.extent.width, "x", srcRect.extent.height, " (",
++        uint32_t(srcView->image()->info().sampleCount), " samples) -> ",
++        dstRect.extent.width, "x", dstRect.extent.height));
++    }
++
++    return upscaler;
++  }
++
++
++  void DxvkSwapchainBlitter::resolveSourceImage(
++    const Rc<DxvkCommandList>&        ctx,
++    const Rc<DxvkImageView>&          srcView,
++          VkRect2D                    srcRect) {
++    VkFormat format = srcView->info().format;
++    VkExtent3D extent = { srcRect.extent.width, srcRect.extent.height, 1u };
++
++    if (!m_resolveImage
++     || m_resolveImage->info().extent != extent
++     || m_resolveImage->info().format != format)
++      createResolveImage(format, extent);
++
++    // Reset image. The source stage includes reads from the previous
++    // frame since fragment shading happens logically earlier.
++    VkImageMemoryBarrier2 barrier = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 };
++    barrier.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
++    barrier.dstAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
++    barrier.dstStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
++    barrier.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++    barrier.newLayout = m_resolveRtv->getLayout();
++    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    barrier.image = m_resolveImage->handle();
++    barrier.subresourceRange = m_resolveRtv->imageSubresources();
++
++    VkDependencyInfo depInfo = { VK_STRUCTURE_TYPE_DEPENDENCY_INFO };
++    depInfo.imageMemoryBarrierCount = 1;
++    depInfo.pImageMemoryBarriers = &barrier;
++
++    ctx->cmdPipelineBarrier(DxvkCmdBuffer::ExecBuffer, &depInfo);
++
++    VkRenderingAttachmentInfo attachmentInfo = { VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO };
++    attachmentInfo.imageView = m_resolveRtv->handle();
++    attachmentInfo.imageLayout = m_resolveRtv->getLayout();
++    attachmentInfo.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
++    attachmentInfo.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++
++    VkRenderingInfo renderInfo = { VK_STRUCTURE_TYPE_RENDERING_INFO };
++    renderInfo.renderArea.extent = srcRect.extent;
++    renderInfo.layerCount = 1u;
++    renderInfo.colorAttachmentCount = 1;
++    renderInfo.pColorAttachments = &attachmentInfo;
++
++    ctx->cmdBeginRendering(DxvkCmdBuffer::ExecBuffer, &renderInfo);
++
++    VkRect2D dstRect = { };
++    dstRect.extent = srcRect.extent;
++
++    performDraw(ctx, m_resolveRtv, dstRect, srcView, srcRect,
++      VK_FALSE, DxvkUpscaler::Bilinear, VK_TRUE);
++
++    ctx->cmdEndRendering(DxvkCmdBuffer::ExecBuffer);
++
++    // Make image shader-readable
++    barrier.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
++    barrier.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
++    barrier.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT;
++    barrier.oldLayout = m_resolveRtv->getLayout();
++    barrier.newLayout = m_resolveImage->info().layout;
++
++    ctx->cmdPipelineBarrier(DxvkCmdBuffer::ExecBuffer, &depInfo);
++
++    m_resolveImage->trackLayout(m_resolveRtv->imageSubresources(), m_resolveImage->info().layout);
++  }
++
++
++  void DxvkSwapchainBlitter::createResolveImage(
++          VkFormat                    format,
++          VkExtent3D                  extent) {
++    DxvkImageCreateInfo imageInfo = { };
++    imageInfo.type          = VK_IMAGE_TYPE_2D;
++    imageInfo.format        = format;
++    imageInfo.sampleCount   = VK_SAMPLE_COUNT_1_BIT;
++    imageInfo.extent        = extent;
++    imageInfo.mipLevels     = 1;
++    imageInfo.numLayers     = 1;
++    imageInfo.usage         = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
++                            | VK_IMAGE_USAGE_SAMPLED_BIT;
++    imageInfo.stages        = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
++                            | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
++    imageInfo.access        = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
++                            | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
++                            | VK_ACCESS_SHADER_READ_BIT;
++    imageInfo.tiling        = VK_IMAGE_TILING_OPTIMAL;
++    imageInfo.layout        = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++    imageInfo.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
++    imageInfo.colorSpace    = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
++    imageInfo.debugName     = "Upscaler input";
++
++    m_resolveImage = m_device->createImage(imageInfo, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
++
++    DxvkImageViewKey viewInfo = { };
++    viewInfo.viewType       = VK_IMAGE_VIEW_TYPE_2D;
++    viewInfo.format         = imageInfo.format;
++    viewInfo.aspects        = VK_IMAGE_ASPECT_COLOR_BIT;
++    viewInfo.mipIndex       = 0u;
++    viewInfo.mipCount       = 1u;
++    viewInfo.layerIndex     = 0u;
++    viewInfo.layerCount     = 1u;
++
++    viewInfo.usage          = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++    m_resolveRtv = m_resolveImage->createView(viewInfo);
++
++    viewInfo.usage          = VK_IMAGE_USAGE_SAMPLED_BIT;
++    m_resolveSrv = m_resolveImage->createView(viewInfo);
++  }
++
++
+   void DxvkSwapchainBlitter::renderCursor(
+     const Rc<DxvkCommandList>&        ctx,
+     const Rc<DxvkImageView>&          dstView) {
+@@ -714,7 +882,7 @@ namespace dxvk {
+     const DxvkSwapchainPipelineKey&   key) {
+     auto vk = m_device->vkd();
+ 
+-    static const std::array<VkSpecializationMapEntry, 8> specMap = {{
++    static const std::array<VkSpecializationMapEntry, 9> specMap = {{
+       { 0, offsetof(SpecConstants, sampleCount),    sizeof(VkSampleCountFlagBits) },
+       { 1, offsetof(SpecConstants, gammaBound),     sizeof(VkBool32) },
+       { 2, offsetof(SpecConstants, srcSpace),       sizeof(VkColorSpaceKHR) },
+@@ -723,6 +891,7 @@ namespace dxvk {
+       { 5, offsetof(SpecConstants, dstIsSrgb),      sizeof(VkBool32) },
+       { 6, offsetof(SpecConstants, compositeHud),   sizeof(VkBool32) },
+       { 7, offsetof(SpecConstants, compositeCursor),sizeof(VkBool32) },
++      { 8, offsetof(SpecConstants, upscaleSplit),   sizeof(VkBool32) },
+     }};
+ 
+     SpecConstants specConstants = { };
+@@ -734,6 +903,7 @@ namespace dxvk {
+     specConstants.dstIsSrgb = lookupFormatInfo(key.dstFormat)->flags.test(DxvkFormatFlag::ColorSpaceSrgb);
+     specConstants.compositeCursor = key.compositeCursor;
+     specConstants.compositeHud = key.compositeHud;
++    specConstants.upscaleSplit = key.upscaler == DxvkUpscaler::GsrSplit;
+ 
+     // Avoid redundant color space conversions if color spaces
+     // and images properties match and we don't do a resolve
+@@ -752,7 +922,9 @@ namespace dxvk {
+     util::DxvkBuiltInGraphicsState state = { };
+     state.vs = util::DxvkBuiltInShaderStage(dxvk_present_vert, nullptr);
+ 
+-    if (key.srcSamples == VK_SAMPLE_COUNT_1_BIT) {
++    if (key.upscaler != DxvkUpscaler::Bilinear) {
++      state.fs = util::DxvkBuiltInShaderStage(dxvk_present_frag_gsr, &specInfo);
++    } else if (key.srcSamples == VK_SAMPLE_COUNT_1_BIT) {
+       state.fs = key.needsBlit
+         ? util::DxvkBuiltInShaderStage(dxvk_present_frag_blit, &specInfo)
+         : util::DxvkBuiltInShaderStage(dxvk_present_frag, &specInfo);
+@@ -855,3 +1027,13 @@ namespace dxvk {
+   }
+ 
+ }
++
++
++#ifdef __ANDROID__
++// source-recomp Android: 0 = plain blit, 1 = GSR 1, 2 = split screen
++extern "C" __attribute__((visibility("default")))
++void dxvk_android_set_upscaler(uint32_t mode, float sharpness) {
++  dxvk::DxvkSwapchainBlitter::setUpscaler(
++    mode <= 2u ? dxvk::DxvkUpscaler(mode) : dxvk::DxvkUpscaler::Bilinear, sharpness);
++}
++#endif
+diff --git a/src/dxvk/dxvk_swapchain_blitter.h b/src/dxvk/dxvk_swapchain_blitter.h
+index 555930f..c742d8f 100644
+--- a/src/dxvk/dxvk_swapchain_blitter.h
++++ b/src/dxvk/dxvk_swapchain_blitter.h
+@@ -21,6 +21,17 @@ namespace dxvk {
+   };
+ 
+ 
++  /**
++   * \brief Upscaling filter used when the swap chain is larger
++   *    than the presented image
++   */
++  enum class DxvkUpscaler : uint32_t {
++    Bilinear = 0u,  ///< Regular DXVK blit
++    Gsr      = 1u,  ///< Snapdragon GSR 1
++    GsrSplit = 2u,  ///< Bilinear on the left half, GSR 1 on the right
++  };
++
++
+   /**
+    * \brief Swap chain blitter pipeline key
+    *
+@@ -49,6 +60,8 @@ namespace dxvk {
+     VkBool32 compositeHud = VK_FALSE;
+     /// Bit indicating whether the software cursor needs to be composited
+     VkBool32 compositeCursor = VK_FALSE;
++    /// Upscaling filter, if the image is being enlarged
++    DxvkUpscaler upscaler = DxvkUpscaler::Bilinear;
+ 
+     size_t hash() const {
+       DxvkHashState hash;
+@@ -61,6 +74,7 @@ namespace dxvk {
+       hash.add(uint32_t(needsGamma));
+       hash.add(uint32_t(compositeHud));
+       hash.add(uint32_t(compositeCursor));
++      hash.add(uint32_t(upscaler));
+       return hash;
+     }
+ 
+@@ -73,7 +87,8 @@ namespace dxvk {
+           && needsBlit == other.needsBlit
+           && needsGamma == other.needsGamma
+           && compositeHud == other.compositeHud
+-          && compositeCursor == other.compositeCursor;
++          && compositeCursor == other.compositeCursor
++          && upscaler == other.upscaler;
+     }
+   };
+ 
+@@ -175,6 +190,18 @@ namespace dxvk {
+     void setCursorPos(
+             VkRect2D            rect);
+ 
++    /**
++     * \brief Sets upscaling filter for all swap chains
++     *
++     * Can be called at any time from any thread, and takes
++     * effect with the next presented image.
++     * \param [in] upscaler Filter to use
++     * \param [in] sharpness GSR edge sharpness, between 1 and 2
++     */
++    static void setUpscaler(
++            DxvkUpscaler        upscaler,
++            float               sharpness);
++
+   private:
+ 
+     struct SpecConstants {
+@@ -186,6 +213,7 @@ namespace dxvk {
+       VkBool32 dstIsSrgb;
+       VkBool32 compositeHud;
+       VkBool32 compositeCursor;
++      VkBool32 upscaleSplit;
+     };
+ 
+     struct PushConstants {
+@@ -196,6 +224,7 @@ namespace dxvk {
+       VkExtent2D cursorExtent;
+       uint32_t   samplerGamma;
+       uint32_t   samplerCursor;
++      float      upscaleSharpness;
+     };
+ 
+     struct CursorSpecConstants {
+@@ -231,6 +260,14 @@ namespace dxvk {
+     Rc<DxvkImageView>   m_hudRtv;
+     Rc<DxvkImageView>   m_hudSrv;
+ 
++    Rc<DxvkImage>       m_resolveImage;
++    Rc<DxvkImageView>   m_resolveRtv;
++    Rc<DxvkImageView>   m_resolveSrv;
++
++    DxvkUpscaler        m_loggedUpscaler = DxvkUpscaler::Bilinear;
++    VkExtent2D          m_loggedSrcExtent = { };
++    VkExtent2D          m_loggedDstExtent = { };
++
+     const DxvkPipelineLayout* m_blitLayout = nullptr;
+     const DxvkPipelineLayout* m_cursorLayout = nullptr;
+ 
+@@ -246,7 +283,9 @@ namespace dxvk {
+             VkRect2D                    dstRect,
+       const Rc<DxvkImageView>&          srcView,
+             VkRect2D                    srcRect,
+-            VkBool32                    composite);
++            VkBool32                    composite,
++            DxvkUpscaler                upscaler,
++            VkBool32                    intermediate);
+ 
+     void renderHudImage(
+       const Rc<DxvkCommandList>&        ctx,
+@@ -258,6 +297,20 @@ namespace dxvk {
+ 
+     void destroyHudImage();
+ 
++    DxvkUpscaler pickUpscaler(
++      const Rc<DxvkImageView>&          srcView,
++            VkRect2D                    srcRect,
++            VkRect2D                    dstRect);
++
++    void resolveSourceImage(
++      const Rc<DxvkCommandList>&        ctx,
++      const Rc<DxvkImageView>&          srcView,
++            VkRect2D                    srcRect);
++
++    void createResolveImage(
++            VkFormat                    format,
++            VkExtent3D                  extent);
++
+     void renderCursor(
+       const Rc<DxvkCommandList>&        ctx,
+       const Rc<DxvkImageView>&          dstView);
+diff --git a/src/dxvk/meson.build b/src/dxvk/meson.build
+index 29b6d44..8bdf805 100644
+--- a/src/dxvk/meson.build
++++ b/src/dxvk/meson.build
+@@ -8,6 +8,7 @@ dxvk_shaders = files([
+ 
+   'shaders/dxvk_present_frag.frag',
+   'shaders/dxvk_present_frag_blit.frag',
++  'shaders/dxvk_present_frag_gsr.frag',
+   'shaders/dxvk_present_frag_ms.frag',
+   'shaders/dxvk_present_frag_ms_blit.frag',
+   'shaders/dxvk_present_vert.vert',
+diff --git a/src/dxvk/shaders/dxvk_present_common.glsl b/src/dxvk/shaders/dxvk_present_common.glsl
+index 5836e44..70bd9ba 100644
+--- a/src/dxvk/shaders/dxvk_present_common.glsl
++++ b/src/dxvk/shaders/dxvk_present_common.glsl
+@@ -30,6 +30,7 @@ uniform present_info_t {
+   ivec2 cursor_extent;
+   uint sampler_gamma;
+   uint sampler_cursor;
++  float upscale_sharpness;
+ };
+ 
+ 
+diff --git a/src/dxvk/shaders/dxvk_present_frag_gsr.frag b/src/dxvk/shaders/dxvk_present_frag_gsr.frag
+new file mode 100644
+index 0000000..8ab6716
+--- /dev/null
++++ b/src/dxvk/shaders/dxvk_present_frag_gsr.frag
+@@ -0,0 +1,130 @@
++#version 450
++
++#extension GL_GOOGLE_include_directive : enable
++
++#include "dxvk_present_common.glsl"
++
++// Upscaling blit using Snapdragon Game Super Resolution 1.
++// GSR functions and constants below are adapted from
++// sgsr/v1/include/glsl/sgsr1_shader_mobile_edge_direction.frag,
++// github.com/SnapdragonGameStudios/snapdragon-gsr (d926f07):
++//
++//   Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
++//   SPDX-License-Identifier: BSD-3-Clause
++//
++// Changes: Vulkan bindings of the DXVK blitter, source rectangle, run-time
++// sharpness, edge direction always on, full precision for the variance term
++// (it overflows 16-bit floats on faint edges), optional split screen.
++//
++// Works on gamma-encoded colors: the blitter only selects this shader for
++// single-sampled, non-sRGB views of an SDR image.
++
++layout(constant_id = 8) const bool c_split = false;
++
++layout(location = 0) in  vec2 i_coord;
++layout(location = 0) out vec4 o_color;
++
++const float EdgeThreshold = 8.0f / 255.0f;
++
++mediump vec4 gather_green(vec2 uv) {
++  return textureGather(sampler2D(s_image, s_samplers[sampler_gamma]), uv, 1);
++}
++
++mediump float fast_lanczos2(mediump float x) {
++  mediump float wA = x - 4.0f;
++  mediump float wB = x * wA - wA;
++  wA *= wA;
++  return wB * wA;
++}
++
++mediump vec2 weight_y(mediump float dx, mediump float dy, mediump float c, float std, mediump vec2 dir) {
++  mediump float edge_dis = dx * dir.y + dy * dir.x;
++  mediump float variance = clamp((c * c) * std, 0.0f, 1.0f);
++  mediump float x = (dx * dx + dy * dy) + (edge_dis * edge_dis) * (variance * 0.7f - 1.0f);
++  mediump float w = fast_lanczos2(x);
++  return vec2(w, w * c);
++}
++
++mediump vec2 edge_direction(mediump vec4 left, mediump vec4 right) {
++  float RxLz = right.x - left.z;
++  float RwLy = right.w - left.y;
++  vec2 delta = vec2(RxLz + RwLy, RxLz - RwLy);
++  return delta * inversesqrt(dot(delta, delta) + 3.075740e-05f);
++}
++
++vec3 gsr(vec2 coord) {
++  vec2 size = vec2(textureSize(s_image, 0));
++  vec2 texel = 1.0f / size;
++
++  mediump vec4 color = textureLod(sampler2D(s_image, s_samplers[sampler_gamma]), coord * texel, 0.0f);
++
++  vec2 img_coord = coord + vec2(-0.5f, 0.5f);
++  vec2 img_pixel = floor(img_coord);
++  vec2 uv = img_pixel * texel;
++  mediump vec2 pl = img_coord - img_pixel;
++
++  mediump vec4 left = gather_green(uv);
++  mediump float edge_vote = abs(left.z - left.y) + abs(color.y - left.y) + abs(color.y - left.z);
++
++  if (edge_vote > EdgeThreshold) {
++    uv.x += texel.x;
++
++    mediump vec4 right = gather_green(uv + vec2(texel.x, 0.0f));
++    mediump vec4 up_down;
++    up_down.xy = gather_green(uv + vec2(0.0f, -texel.y)).wz;
++    up_down.zw = gather_green(uv + vec2(0.0f,  texel.y)).yx;
++
++    mediump float mean = (left.y + left.z + right.x + right.w) * 0.25f;
++    left -= mean;
++    right -= mean;
++    up_down -= mean;
++    mediump float center = color.y - mean;
++
++    float sum = dot(abs(left) + abs(right) + abs(up_down), vec4(1.0f));
++    float sum_mean = 1.014185e+01f / max(sum, 1.0e-3f);
++    float std = sum_mean * sum_mean;
++    mediump vec2 dir = edge_direction(left, right);
++
++    mediump vec2 a = weight_y(pl.x,        pl.y + 1.0f, up_down.x, std, dir);
++    a += weight_y(pl.x - 1.0f, pl.y + 1.0f, up_down.y, std, dir);
++    a += weight_y(pl.x - 1.0f, pl.y - 2.0f, up_down.z, std, dir);
++    a += weight_y(pl.x,        pl.y - 2.0f, up_down.w, std, dir);
++    a += weight_y(pl.x + 1.0f, pl.y - 1.0f, left.x,    std, dir);
++    a += weight_y(pl.x,        pl.y - 1.0f, left.y,    std, dir);
++    a += weight_y(pl.x,        pl.y,        left.z,    std, dir);
++    a += weight_y(pl.x + 1.0f, pl.y,        left.w,    std, dir);
++    a += weight_y(pl.x - 1.0f, pl.y - 1.0f, right.x,   std, dir);
++    a += weight_y(pl.x - 2.0f, pl.y - 1.0f, right.y,   std, dir);
++    a += weight_y(pl.x - 2.0f, pl.y,        right.z,   std, dir);
++    a += weight_y(pl.x - 1.0f, pl.y,        right.w,   std, dir);
++
++    mediump float final_y = a.y / a.x;
++    mediump float max_y = max(max(left.y, left.z), max(right.x, right.w));
++    mediump float min_y = min(min(left.y, left.z), min(right.x, right.w));
++    mediump float delta_y = clamp(upscale_sharpness * final_y, min_y, max_y) - center;
++    delta_y = clamp(delta_y, -23.0f / 255.0f, 23.0f / 255.0f);
++
++    color.rgb = clamp(color.rgb + delta_y, 0.0f, 1.0f);
++  }
++
++  return color.rgb;
++}
++
++void main() {
++  vec2 coord = vec2(src_offset) + vec2(src_extent) * i_coord;
++
++  if (c_split && i_coord.x < 0.5f) {
++    // Comparison mode: plain bilinear on the left, with a thin divider
++    o_color = textureLod(sampler2D(s_image, s_samplers[sampler_gamma]),
++      coord / vec2(textureSize(s_image, 0)), 0.0f);
++
++    if (i_coord.x > 0.4995f)
++      o_color = vec4(1.0f);
++  } else {
++    o_color = vec4(gsr(coord), 1.0f);
++  }
++
++  o_color = input_to_sc_rgb(o_color);
++  o_color = composite_image(o_color);
++  o_color = sc_rgb_to_output(o_color);
++}
 diff --git a/src/vulkan/vulkan_loader.cpp b/src/vulkan/vulkan_loader.cpp
 index a9d8ffb..61ed1de 100644
 --- a/src/vulkan/vulkan_loader.cpp

@@ -217,6 +217,49 @@ static PFN_vkGetInstanceProcAddr choose_driver(void) {
     return gipa;
 }
 
+// ------------------------------------------------------------ upscaler
+// DXVK enlarges a back buffer smaller than the screen (Options > Video) with
+// GSR 1 unless told otherwise. P2_UPSCALER = gsr (default), bilinear, or split
+// (bilinear left, GSR right); P2_UPSCALER_SHARPNESS = 1.0 to 2.0 (default 2).
+static void (*set_upscaler)(uint32_t, float);
+
+static void apply_upscaler(const char *name, const char *sharp) {
+    uint32_t mode = 1;
+    if (name && (!strcasecmp(name, "bilinear") || !strcasecmp(name, "off"))) mode = 0;
+    else if (name && !strcasecmp(name, "split")) mode = 2;
+    else if (name && *name && strcasecmp(name, "gsr")) fprintf(stderr, "upscaler: unknown P2_UPSCALER=%s, using gsr\n", name);
+    float sharpness = sharp && *sharp ? strtof(sharp, NULL) : 2.0f;
+    if (!(sharpness >= 1.0f && sharpness <= 2.0f)) sharpness = 2.0f;
+    set_upscaler(mode, sharpness);
+    fprintf(stderr, "upscaler: %s, sharpness %.2f\n", mode == 0 ? "bilinear" : mode == 1 ? "gsr" : "split", sharpness);
+}
+
+// Comparison aid: P2_UPSCALER_LIVE=<file> holding "<mode> [sharpness]", read
+// again whenever its content changes, while the game runs.
+static void *watch_upscaler(void *path) {
+    char last[64] = "";
+    for (;; sleep(1)) {
+        char line[64] = "", name[32] = "", sharp[16] = "";
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        if (!fgets(line, sizeof(line), f)) line[0] = 0;
+        fclose(f);
+        if (!line[0] || !strcmp(line, last)) continue;
+        strcpy(last, line);
+        if (sscanf(line, "%31s %15s", name, sharp) >= 1) apply_upscaler(name, sharp);
+    }
+    return NULL;
+}
+
+static void init_upscaler(void *lib) {
+    set_upscaler = (void (*)(uint32_t, float))dlsym(lib, "dxvk_android_set_upscaler");
+    if (!set_upscaler) { fprintf(stderr, "upscaler: this libdxvk_d3d9.so has none\n"); return; }
+    apply_upscaler(getenv("P2_UPSCALER"), getenv("P2_UPSCALER_SHARPNESS"));
+    const char *live = getenv("P2_UPSCALER_LIVE");
+    pthread_t thread;
+    if (live && *live && !pthread_create(&thread, NULL, watch_upscaler, (void *)live)) pthread_detach(thread);
+}
+
 // ------------------------------------------------------------ bridge entry points
 int d3d9metal_init(const D3D9MetalHost *host) {
     if (!host) return D3D9METAL_E_NULL;
@@ -239,15 +282,15 @@ int d3d9metal_init(const D3D9MetalHost *host) {
     // lacks the landscape screen size, and the game then falls back to 640x480.
     void (*set_modes)(const uint32_t *, uint32_t) = (void (*)(const uint32_t *, uint32_t))dlsym(lib, "dxvk_android_set_modes");
     if (set_modes && host->size > offsetof(D3D9MetalHost, mode_count) && host->modes && host->mode_count) {
-        // Plus lower resolutions at the screen's aspect (3/4, 2/3, 1/2), for
-        // Options > Video: DXVK scales the back buffer to the full surface.
+        // Plus lower resolutions at the screen's aspect (3/4, 2/3, 3/5, 1/2), for
+        // Options > Video: DXVK upscales the back buffer to the full surface.
         enum { MAX_MODES = 64 };
         uint32_t list[MAX_MODES][3], count = 0;
         for (uint32_t i = 0; i < host->mode_count && count < MAX_MODES; ++i, ++count) {
             list[count][0] = host->modes[i].width; list[count][1] = host->modes[i].height; list[count][2] = host->modes[i].refresh_hz;
         }
-        static const uint32_t num[] = {3, 2, 1}, den[] = {4, 3, 2};
-        for (unsigned k = 0; k < 3 && count < MAX_MODES; ++k) {
+        static const uint32_t num[] = {3, 2, 3, 1}, den[] = {4, 3, 5, 2};
+        for (unsigned k = 0; k < 4 && count < MAX_MODES; ++k) {
             uint32_t w = host->modes[0].width * num[k] / den[k] & ~1u, h = host->modes[0].height * num[k] / den[k] & ~1u, dup = 0;
             for (uint32_t j = 0; j < count; ++j) dup |= list[j][0] == w && list[j][1] == h;
             if (!dup && w >= 640 && h >= 480) { list[count][0] = w; list[count][1] = h; list[count++][2] = host->modes[0].refresh_hz; }
@@ -265,6 +308,7 @@ int d3d9metal_init(const D3D9MetalHost *host) {
     snprintf(config, sizeof(config), "d3d9.customVendorId = %04x%s%s", host->vendor_id, given && *given ? "; " : "",
              given ? given : "");
     setenv("DXVK_CONFIG", config, 1);
+    init_upscaler(lib);
     dxvk = lib;
     fprintf(stderr, "dxvk: libdxvk_d3d9.so ready (DXVK_CONFIG: %s)\n", config);
     return D3D9METAL_OK;
