@@ -2,7 +2,7 @@
   "dxvk": {
     "file": "android-dxvk-3.2-p1.zip",
     "sha256": "02b5358208309ed430f25a0268fb97fefa4eee71fc997c050627904922e572e1",
-    "url": "https://github.com/NeuroToxinCS/source-recomp/releases/download/android-0.1/android-dxvk-3.2-p1.zip"
+    "url": "https://github.com/NeuroToxinCS/portal2-android/releases/download/android-0.1/android-dxvk-3.2-p1.zip"
   },
   "turnip": {
     "file": "Turnip_v27.0.0-R3.zip",
