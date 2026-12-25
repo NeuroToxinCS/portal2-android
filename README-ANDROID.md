@@ -533,7 +533,7 @@ on 5 December 2026, then one commit per fix: `git log` lists them, `git diff 030
   `P2_PROFILE` produced no file on Android in one try; not investigated.
 * **Crash or close when loading a save** (reported 5 Dec, log overwritten by later test runs): reproduce,
   then `python tools/android_data.py crash`.
-* `STATUS.md` and the project `CLAUDE.md` still describe Mac/iOS only.
+* `README-MAC-IOS.md`, `STATUS.md` and the project `CLAUDE.md` still describe Mac/iOS only.
 
 ## Known gaps
 

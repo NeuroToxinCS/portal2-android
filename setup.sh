@@ -333,7 +333,7 @@ else
         id="${SKIPPED[0]:-portal2}"
         locate "$id"
         [ -n "$FOUND_GAME" ] || die "no game found. Install Portal 2, Half-Life 2 or Portal with Steam and fetch its Linux binaries
-  (README.md), or pass the game folder: ./setup.sh \"/path/to/Portal 2\" \"/path/to/depot_661\""
+  (README-MAC-IOS.md), or pass the game folder: ./setup.sh \"/path/to/Portal 2\" \"/path/to/depot_661\""
         check_game "$id"   # says what is missing
     fi
 fi

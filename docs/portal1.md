@@ -13,7 +13,7 @@ generated code contain Valve's game: keep them for yourself.
 
 ## Install
 
-You need what Portal 2 needs (see the [README](../README.md#what-you-need)),
+You need what Portal 2 needs (see the [README](../README-MAC-IOS.md#what-you-need)),
 Portal's game data and its Linux binaries (two separate downloads):
 
 1. Install Portal with Steam (the version with `portal/` and `platform/`), or
@@ -26,7 +26,7 @@ Portal's game data and its Linux binaries (two separate downloads):
    supported and `setup.sh` refuses it with that download command.
 3. Tick Portal in the Natif Installer, or run `./setup.sh --game portal1`
    (`./setup.sh` alone builds every game found) in a checkout, the same one
-   as Portal 2 if you have it ([README](../README.md#install-on-mac)).
+   as Portal 2 if you have it ([README](../README-MAC-IOS.md#install-on-mac)).
    Without paths, it finds the game in
    `~/Library/Application Support/Steam/steamapps/common/Portal` or
    `depot_401`, and the Linux binaries in `depot_404`, where

@@ -14,7 +14,7 @@
   `build/hl2`, Metal by default, 120 fps on Mac, 60 fps on an iPhone 15 Pro Max
   in a short test ([docs/hl2.md](docs/hl2.md)).
 - **Install**: the Natif Installer app or `./setup.sh` (and `--ios`), for
-  one game or both ([README](README.md#install-on-mac)).
+  one game or both ([README](README-MAC-IOS.md#install-on-mac)).
 
 The rest of this file is the measurements, the performance analysis and a
 dated history, newest first. Run and diagnostics instructions are in

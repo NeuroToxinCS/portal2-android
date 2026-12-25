@@ -1,6 +1,6 @@
 # Usage details
 
-More detail than the [README](../README.md) needs.
+More detail than the [README](../README-MAC-IOS.md) needs.
 
 ## Game language
 

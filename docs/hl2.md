@@ -12,7 +12,7 @@ generated code contain Valve's game: keep them for yourself.
 
 ## Install
 
-You need what Portal 2 needs (see the [README](../README.md#what-you-need)),
+You need what Portal 2 needs (see the [README](../README-MAC-IOS.md#what-you-need)),
 Half-Life 2's game data, and its Linux binaries (two separate downloads):
 
 1. Install Half-Life 2 with Steam (the current version, which has
@@ -24,7 +24,7 @@ Half-Life 2's game data, and its Linux binaries (two separate downloads):
    complete".
 3. Tick Half-Life 2 in the Natif Installer, or run `./setup.sh --game hl2`
    (`./setup.sh` alone builds every game found) in a checkout, the same one
-   as Portal 2 if you have it ([README](../README.md#install-on-mac)).
+   as Portal 2 if you have it ([README](../README-MAC-IOS.md#install-on-mac)).
    Without paths, it finds the game in
    `~/Library/Application Support/Steam/steamapps/common/Half-Life 2` or
    `depot_221`, and the Linux binaries in `depot_224`, where `download_depot`
