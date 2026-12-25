@@ -19,7 +19,8 @@ it would contain Valve's game. The app you build is for you only, please don't s
   if the Android tools are missing) and an internet connection
 - A 64-bit Android 10 or newer device with 16 GB free, and a USB data cable
 - A **controller**: there are no touch controls yet
-- Preferably a **Snapdragon** device (Adreno GPU). Others use a slower OpenGL ES renderer, barely tested
+- Preferably a **Snapdragon** device (Adreno GPU). Others use a slower OpenGL ES renderer, barely tested. Only an
+  Adreno 730 has been tried: see [which devices work](README-ANDROID.md#which-devices-work), and please report yours
 
 ## Install
 

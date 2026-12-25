@@ -41,6 +41,27 @@ what the message says and run it again: finished work is kept. `setup-android.cm
 is there and what is missing. To update, run the setup of the new version. **Uninstalling the app deletes
 your saves.**
 
+## Which devices work?
+
+**Only one has been tested: the Galaxy Tab S8 Ultra (Adreno 730).** The rest of this table is an expectation, from
+the chips named in the bundled Turnip driver and what its makers say. None of it has been tried with this port.
+
+| GPU | Tested | Expectation |
+|---|---|---|
+| Adreno 730 | **Yes, works** | |
+| Other Adreno 7xx (710, 720, 725, 735, 740, 750...) | No | Best chance: same family as the tested one |
+| Adreno 6xx (610 to 690) | No | Should start; often slower, with less memory |
+| Adreno 8xx (810, 825, 829, 830, 840...) | No | Least certain: the driver's support is newer |
+| Adreno 5xx and older | No | Not supported by Turnip: OpenGL ES renderer at best |
+| Mali, PowerVR, Xclipse and others | No | The device's own Vulkan 1.3 driver if it fits, else OpenGL ES |
+
+If Turnip does not start, the app tries the device's own Vulkan driver, then OpenGL ES. It does not switch by itself
+when Turnip starts but crashes or draws wrongly: see `P2_VK_DRIVER` in "Vulkan renderer" to choose another driver.
+
+**Please report your device**, working or not, under [Issues](../../issues): model, chip or GPU, Android version, how far
+the game gets, and what looks wrong. If it fails, attach `game.log`: with the device connected,
+`python tools/android_data.py log` fetches it. Read it before posting, it can contain folder names from your PC.
+
 ## Status (25 December 2026)
 
 | | |
