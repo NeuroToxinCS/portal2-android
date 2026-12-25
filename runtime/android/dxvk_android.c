@@ -17,6 +17,7 @@
 // the game stays on OpenGL ES (src/main.c does not add -vulkan).
 #ifdef RT_DXVK
 #include "d3d9/d3d9metal.h"
+#include "power_ios.h"
 #include <SDL.h>
 #include <SDL_system.h>
 #include <adrenotools/driver.h>
@@ -343,9 +344,11 @@ int d3d9metal_init(const D3D9MetalHost *host) {
     setenv("DXVK_WSI_DRIVER", "SDL2", 0);
     // Source keys vendor paths (shadow depth textures, issue #20) on the PCI id:
     // report NVIDIA as on Metal, unless the user's DXVK_CONFIG says otherwise.
-    char config[512];
+    // P2_IOS_MAX_FPS (60 unless set): without it a 120 Hz screen runs the game at up to 120.
+    char config[512], limit[48] = "";
     const char *given = getenv("DXVK_CONFIG");
-    snprintf(config, sizeof(config), "d3d9.customVendorId = %04x%s%s", host->vendor_id, given && *given ? "; " : "",
+    if (!given || !strstr(given, "maxFrameRate")) snprintf(limit, sizeof(limit), "; dxvk.maxFrameRate = %d", rt_ios_max_fps());
+    snprintf(config, sizeof(config), "d3d9.customVendorId = %04x%s%s%s", host->vendor_id, limit, given && *given ? "; " : "",
              given ? given : "");
     setenv("DXVK_CONFIG", config, 1);
     init_upscaler(lib);
