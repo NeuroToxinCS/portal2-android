@@ -1,0 +1,13 @@
+{
+  "dxvk": {
+    "file": "android-dxvk-3.2-p1.zip",
+    "sha256": "02b5358208309ed430f25a0268fb97fefa4eee71fc997c050627904922e572e1",
+    "url": ""
+  },
+  "turnip": {
+    "file": "Turnip_v27.0.0-R3.zip",
+    "sha256": "3a3da776b614550fe8822363bfe7bacca8bc22a5e743d221c196333a54a07add",
+    "url": "https://github.com/StevenMXZ/Adreno-Tools-Drivers/releases/download/v40/Turnip_v27.0.0-R3.zip",
+    "library": "libvulkan_freedreno.so"
+  }
+}
