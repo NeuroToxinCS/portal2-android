@@ -44,14 +44,14 @@ your saves.**
 
 ## Which devices work?
 
-**Only one has been played through: the Galaxy Tab S8 Ultra (Adreno 730).** A Galaxy S24 Ultra runs the game too
-(26 Dec, short test). The rest of this table is an expectation, from
+**Only one has been played through: the Galaxy Tab S8 Ultra (Adreno 730).** A Galaxy S24 Ultra plays it too (26 Dec), reported
+to run better than the tablet. The rest of this table is an expectation, from
 the chips named in the bundled Turnip driver and what its makers say. None of that has been tried with this port.
 
 | GPU | Tested | Expectation |
 |---|---|---|
 | Adreno 730 | **Yes, works** | |
-| Adreno 750 (Galaxy S24 Ultra, Android 17) | **Yes, short test**: starts, menus right at 3120x1440, controller found. Levels and speed not checked yet | |
+| Adreno 750 (Galaxy S24 Ultra, Android 17) | **Yes, works**: played in levels, reported faster than the tablet (FPS not measured). Not played through yet | |
 | Other Adreno 7xx (710, 720, 725, 735, 740...) | No | Best chance: same family as the tested one |
 | Adreno 6xx (610 to 690) | No | Should start; often slower, with less memory |
 | Adreno 8xx (810, 825, 829, 830, 840...) | No | Least certain: the driver's support is newer |
@@ -537,7 +537,7 @@ overhead (`rt_guest_poll`, TLS descriptor resolver, PLT, `rt_lookup`, `rt_dispat
 ## Your devices
 
 Galaxy Tab S8 Ultra (Snapdragon 8 Gen 1, Adreno 730, Android 16): tested. Galaxy S24 Ultra (8 Gen 3,
-Adreno 750, Android 17): short test. Both are Adreno, hence candidates for Turnip later; both use 4 KiB pages.
+Adreno 750, Android 17): played, not finished yet. Both are Adreno, hence candidates for Turnip later; both use 4 KiB pages.
 The runtime targets API 29 (Android 10) as a minimum; that does not limit newer phones. The manifest
 targets SDK 34 on purpose (believed: Android 16 stops honouring a locked orientation on large screens
 for apps targeting it; this game needs landscape; untested).

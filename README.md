@@ -20,7 +20,7 @@ it would contain Valve's game. The app you build is for you only, please don't s
 - A 64-bit Android 10 or newer device with 16 GB free, and a USB data cable
 - A **controller**: there are no touch controls yet
 - Preferably a **Snapdragon** device (Adreno GPU). Others use a slower OpenGL ES renderer, barely tested. Only the
-  Galaxy Tab S8 Ultra and, briefly, the S24 Ultra have been tried: see
+  Galaxy Tab S8 Ultra and S24 Ultra have been tried: see
   [which devices work](README-ANDROID.md#which-devices-work), and please report yours
 
 ## Install
