@@ -32,6 +32,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 GL4ES_COMMIT = 'a025615bc79ac43ec911dced8fe5b8eb45a0b72d'
+GL4ES_URL = 'https://github.com/ptitSeb/gl4es.git'
 # name: (archive file name, [urls tried in order]). If every url fails, download the file by hand with a
 # browser and put it in <work>/src/ under that name: the script uses it as is.
 ARCHIVES = {
@@ -105,7 +106,19 @@ def fetch(src, name, archive, urls):
                 continue   # strip the top folder; symlinks are not needed (and need privileges on Windows)
             member.name = '/'.join(parts[1:])
             members.append(member)
-        tar.extractall(folder, members=members)
+        # Aside, then renamed: an interrupted extraction is never taken for a complete one.
+        part = src / f'{name}.part'
+        remove_tree(part)
+        tar.extractall(part, members=members)
+        part.replace(folder)
+
+
+def remove_tree(folder):
+    """Delete our own unfinished folder; git makes some of its files read-only."""
+    if folder.is_dir():
+        for path in folder.rglob('*'):
+            path.chmod(0o700 if path.is_dir() else 0o600)
+        shutil.rmtree(folder)
 
 
 CONSTRUCTOR = re.compile(r'__attribute__\s*\(\(\s*constructor\s*(?:\(\s*\d+\s*\))?\s*\)\)')
@@ -161,10 +174,13 @@ def main():
     # gl4es: pinned commit + the project's patch. core.autocrlf=false keeps the LF the patch expects on Windows.
     gl4es = src / 'gl4es'
     if not gl4es.is_dir():
-        run(['git', '-c', 'core.autocrlf=false', 'clone', 'https://github.com/ptitSeb/gl4es.git', str(gl4es)], work / 'log-gl4es.txt')
-        run(['git', '-C', str(gl4es), 'checkout', '-q', GL4ES_COMMIT], work / 'log-gl4es.txt')
-        run(['git', '-C', str(gl4es), 'apply', '--ignore-whitespace', str(HERE.parent.parent / 'ios/deps/gl4es-ios.patch')],
+        part = src / 'gl4es.part'   # renamed once cloned, checked out and patched
+        remove_tree(part)
+        run(['git', 'clone', '-c', 'core.autocrlf=false', GL4ES_URL, str(part)], work / 'log-gl4es.txt')
+        run(['git', '-C', str(part), 'checkout', '-q', GL4ES_COMMIT], work / 'log-gl4es.txt')
+        run(['git', '-C', str(part), 'apply', '--ignore-whitespace', str(HERE.parent.parent / 'ios/deps/gl4es-ios.patch')],
             work / 'log-gl4es.txt')
+        part.replace(gl4es)
 
     removed = strip_init_constructors(gl4es)
     if removed:

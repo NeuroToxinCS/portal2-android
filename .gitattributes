@@ -1,0 +1,3 @@
+# Patches must keep LF, batch files CRLF, whatever the user's git settings (and in GitHub's ZIP).
+*.patch -text
+*.cmd text eol=crlf

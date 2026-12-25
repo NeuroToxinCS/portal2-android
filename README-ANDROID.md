@@ -5,6 +5,33 @@ An unofficial Android (arm64) port of the project's native Portal 2 build, done 
 the game. Written and debugged step by step with a Windows PC, a Galaxy Tab S8 Ultra and, later, a
 Galaxy S24 Ultra.
 
+## Install (Windows PC)
+
+The setup builds the app on your PC from **your own copy of Portal 2**. No ready-made app is offered:
+it would contain Valve's game code. For the same reason, do not share the app you build.
+
+**You need**
+- Portal 2 installed with Steam, on the account that owns it.
+- A Windows 10 or 11 PC: 8 GB of memory (16 is better), 10 GB of free disk space, 5 GB more if the
+  Android tools are not installed yet.
+- An Android 10 or newer device, 64-bit, with 16 GB free, a USB data cable, and a **controller**: there
+  are no touch controls for playing yet.
+- A **Snapdragon** device (Adreno GPU) for the fast Vulkan renderer. Others fall back to OpenGL ES,
+  which is slower and barely tested. Only a Galaxy Tab S8 Ultra has been tested so far.
+
+**Steps**
+1. Download this project (Code > Download ZIP) and unpack it in a short folder, such as `C:\portal2`.
+2. If the setup asks for `android-dxvk-....zip`, take it from the Releases page and put it in that folder.
+3. Double-click `setup-android.cmd`. It asks before installing missing tools (Python, Git, Java, Android SDK).
+4. When it opens the Steam console, paste the command it shows (already copied) and press Enter.
+5. On the device, turn on USB debugging and connect it. The setup explains how, then installs the app and
+   copies the game (about 14 GB).
+
+The build takes 20 minutes on a fast PC and can take over an hour on a slow one. If something stops, fix
+what the message says and run it again: finished work is kept. `setup-android.cmd --check` only lists what
+is there and what is missing. To update, run the setup of the new version. **Uninstalling the app deletes
+your saves.**
+
 ## Status (25 December 2026)
 
 | | |
@@ -322,6 +349,9 @@ DXVK's `libdxvk_d3d9.so` (DXVK v3.2, built with the NDK, patched), loaded by
    API 29, arm64-v8a.
 3. A Turnip adrenotools package; in use: **Turnip v27.0.0-R3** (Mesa c5ef4bdf, Vulkan 1.4.368), release
    v40 of github.com/StevenMXZ/Adreno-Tools-Drivers.
+   `tools/package_dxvk.py` packs the bundle for the Releases page (licences and patch included, build paths
+   removed, Turnip left out) and records its checksum in `android/dxvk/bundle.json`; `tools/setup_android.py`
+   downloads or finds it, and gets Turnip from its author's release.
 4. Bundle folder `..\third_party\android-dxvk`: `include/vulkan`, `include/vk_video`,
    `include/adrenotools`; `lib/libadrenotools.a`, `lib/liblinkernsbypass.a`, `lib/libdxvk_d3d9.so`
    (stripped), the four hook libraries (`libmain_hook.so`, `libhook_impl.so`, `libfile_redirect_hook.so`,

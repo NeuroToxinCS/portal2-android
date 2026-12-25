@@ -9,6 +9,11 @@
   <img src="docs/images/iphone-ingame.jpg" alt="Portal 2 in game on iPhone with touch controls" width="49%">
 </p>
 
+> **Android:** this version adds a port of Portal 2 to Android (Snapdragon devices, controller needed).
+> To install it from a Windows PC, see [README-ANDROID.md](README-ANDROID.md). It is based on
+> [source-recomp](https://github.com/kanapitsas/source-recomp) 0.4.0 by Raphaël Kanapitsas and
+> contributors; everything below is about their Mac and iPhone apps.
+
 This project builds native Mac and iPhone apps from your own copies of
 Portal 2, Half-Life 2 (with Episode One, Episode Two and Lost Coast) and
 Portal. It

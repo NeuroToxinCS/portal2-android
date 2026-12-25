@@ -198,6 +198,26 @@ def find_depot(given, config):
     return next((Path(folder).resolve() for folder in candidates if folder and depot_ok(Path(folder))), None)
 
 
+def snapshot(folder):
+    return sorted((str(p), p.stat().st_size, p.stat().st_mtime_ns) for p in folder.rglob('*') if p.is_file())
+
+
+def copy_settled(source, target, wait=5, attempts=120):
+    """Copy `source` once Steam has stopped writing it: only some of its files have a known checksum."""
+    for _ in range(attempts):
+        try:
+            before = snapshot(source)
+            time.sleep(wait)
+            if snapshot(source) == before:
+                shutil.rmtree(target, ignore_errors=True)
+                shutil.copytree(source, target)
+                if snapshot(source) == before:
+                    return
+        except OSError:   # a file Steam still has open, or just renamed
+            pass
+    raise Problem(f'the files in {source} keep changing or cannot be read. Wait for Steam to finish, then run the setup again.')
+
+
 def get_depot(given, config):
     found = find_depot(given, config)
     if given and found != Path(given).resolve():
@@ -220,8 +240,7 @@ def get_depot(given, config):
         return found
     # Steam empties its download folder: keep a copy here.
     part = DEPOT.with_name('depot_661.part')
-    shutil.rmtree(part, ignore_errors=True)
-    shutil.copytree(found, part)
+    copy_settled(found, part)
     if DEPOT.exists():   # ours, incomplete or of another release
         shutil.rmtree(DEPOT)
     part.replace(DEPOT)
@@ -302,6 +321,9 @@ def winget(package, name):
 
 
 def install_sdk(packages):
+    if re.search(r'[&^%!]', str(sdk_folder())):   # sdkmanager is a .bat file: cmd would cut the path there
+        raise Problem(f'Google\'s installer cannot use the folder {sdk_folder()} (special character in its name).\n'
+                      'Set the ANDROID_HOME environment variable to an existing folder such as C:\\Android, then run the setup again.')
     manager = next((path for path in sorted((sdk_folder() / 'cmdline-tools').glob('*/bin/sdkmanager.bat'), reverse=True)), None)
     if not manager:
         say('  Android command-line tools (Google, about 150 MB)')
@@ -315,8 +337,14 @@ def install_sdk(packages):
         shutil.rmtree(stage, ignore_errors=True)
         extract(archive, stage)
         target = sdk_folder() / 'cmdline-tools/latest'
+        if target.exists():
+            raise Problem(f'{target} exists but has no sdkmanager. Rename or remove that folder, then run the setup again.')
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(stage / 'cmdline-tools', target)
+        # The SDK can be on another drive, where a move is a slow copy: aside first, then renamed.
+        part = sdk_folder() / 'cmdline-tools.part'
+        shutil.rmtree(part, ignore_errors=True)
+        shutil.move(stage / 'cmdline-tools', part)
+        part.replace(target)
         shutil.rmtree(stage, ignore_errors=True)
         manager = target / 'bin/sdkmanager.bat'
     say('  Google asks you to accept the licences of the Android SDK: read them, then type y.')
@@ -547,13 +575,19 @@ def check(args, config):
     say(f'  free disk space: {shutil.disk_usage(ROOT).free / 2**30:.0f} GB; memory: {memory_gb()[0]:.0f} GB')
 
 
+def folder_gb(folder):
+    return sum(p.stat().st_size for p in folder.rglob('*') if p.is_file()) / 2**30
+
+
 def check_computer():
     if len(str(ROOT)) > 100:
         raise Problem(f'The folder name is too long for Windows build tools: move the project to a shorter one, e.g. C:\\portal2\n  {ROOT}')
     total, _ = memory_gb()
     if total < 7:
         raise Problem(f'This PC has {total:.0f} GB of memory; the build needs 8 GB.')
-    need = (2 if APK.is_file() else BUILD_GB)
+    # What an earlier run already wrote does not need its space again.
+    done = sum(folder_gb(ROOT / name) for name in ('build', 'deps'))
+    need = max(2, round(BUILD_GB - done))
     free = shutil.disk_usage(ROOT).free / 2**30
     if free < need:
         raise Problem(f'{ROOT.anchor} has {free:.0f} GB free; the build needs {need} GB.')

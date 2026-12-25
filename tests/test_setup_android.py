@@ -69,6 +69,7 @@ class SetupAndroidTests(unittest.TestCase):
         ours.mkdir(parents=True)
         (ours / 'engine.so').write_bytes(b'old')
         with mock.patch.dict(setup.games.GAMES['portal2'], depot=str(pinned)), mock.patch.object(setup, 'DEPOT', ours), \
+                mock.patch.object(setup.time, 'sleep'), \
                 mock.patch.object(setup, 'steam_libraries', return_value=[self.root / 'Steam']):
             self.assertEqual(setup.get_depot(None, {}), ours)
         self.assertEqual((ours / 'engine.so').read_bytes(), b'new')
@@ -100,6 +101,67 @@ class SetupAndroidTests(unittest.TestCase):
             sha = hashlib.sha256(b'content').hexdigest()
             self.assertEqual(setup.download(url + 'a.zip', target, sha).read_bytes(), b'content')
             setup.download('http://127.0.0.1:1/', target, sha)   # already there: not downloaded again
+
+    def test_copy_waits_until_steam_stops_writing(self):
+        source = self.root / 'source'
+        source.mkdir()
+        (source / 'other.so').write_bytes(b'')
+        writes = [b'half', b'all of it']
+
+        def steam(_):
+            if writes:
+                (source / 'other.so').write_bytes(writes.pop(0))
+        with mock.patch.object(setup.time, 'sleep', side_effect=steam):
+            setup.copy_settled(source, self.root / 'copy')
+        self.assertEqual((self.root / 'copy/other.so').read_bytes(), b'all of it')
+        growing = iter(range(1, 99))
+        with mock.patch.object(setup.time, 'sleep', side_effect=lambda _: (source / 'other.so').write_bytes(b'x' * next(growing))):
+            with self.assertRaisesRegex(setup.Problem, 'keep changing'):
+                setup.copy_settled(source, self.root / 'copy', attempts=5)
+
+    def test_resuming_needs_only_the_space_that_is_left(self):
+        usage = mock.Mock(free=5 * 2**30)
+        with mock.patch.object(setup, 'memory_gb', return_value=(16, 8)), mock.patch.object(setup, 'missing_sdk', return_value=[]), \
+                mock.patch.object(setup, 'ROOT', self.root), mock.patch.object(setup.shutil, 'disk_usage', return_value=usage):
+            with mock.patch.object(setup, 'folder_gb', return_value=0), self.assertRaisesRegex(setup.Problem, 'needs 10 GB'):
+                setup.check_computer()
+            with mock.patch.object(setup, 'folder_gb', return_value=3):
+                setup.check_computer()
+
+    def sdk(self, existing=()):
+        archive = self.root / 'tools.zip'
+        with zipfile.ZipFile(archive, 'w') as target:
+            target.writestr('cmdline-tools/bin/sdkmanager.bat', 'x')
+        sdk = self.root / 'Sdk'
+        for name in existing:
+            (sdk / name).parent.mkdir(parents=True, exist_ok=True)
+            (sdk / name).write_text('partial')
+        for patch in (mock.patch.object(setup, 'sdk_folder', return_value=sdk), mock.patch.object(setup, 'say'),
+                      mock.patch.object(setup.urllib.request, 'urlopen'), mock.patch.object(setup, 'CACHE', self.root / 'cache'),
+                      mock.patch.object(setup, 'command_line_tools', return_value=('tools.zip', 'aa')),
+                      mock.patch.object(setup, 'download', return_value=archive), mock.patch.object(setup, 'missing_sdk', return_value=[])):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return sdk
+
+    def test_sdk_tools_after_an_interrupted_move(self):
+        sdk = self.sdk(['cmdline-tools.part/lib/half.jar'])
+        with mock.patch.object(setup, 'run') as run:
+            setup.install_sdk(['platform-tools'])
+        self.assertEqual(run.call_args[0][0][0], sdk / 'cmdline-tools/latest/bin/sdkmanager.bat')
+        self.assertEqual([p.name for p in sdk.iterdir()], ['cmdline-tools'])
+        self.assertFalse((sdk / 'cmdline-tools/latest/lib').exists())
+
+    def test_sdk_folder_of_someone_else_is_not_touched(self):
+        sdk = self.sdk(['cmdline-tools/latest/lib/other.jar'])
+        with self.assertRaisesRegex(setup.Problem, 'no sdkmanager'):
+            setup.install_sdk([])
+        self.assertTrue((sdk / 'cmdline-tools/latest/lib/other.jar').is_file())
+
+    def test_sdk_path_that_cmd_would_cut(self):
+        with mock.patch.object(setup, 'sdk_folder', return_value=Path('C:/Users/Tom&Jerry/Sdk')):
+            with self.assertRaisesRegex(setup.Problem, 'special character'):
+                setup.install_sdk([])
 
     def test_extract_refuses_paths_outside_the_folder(self):
         archive = self.root / 'bad.zip'
