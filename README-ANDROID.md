@@ -36,7 +36,7 @@ it would contain Valve's game code. For the same reason, do not share the app yo
 5. On the device, turn on USB debugging and connect it. The setup explains how, then installs the app and
    copies the game (about 14 GB).
 
-The build takes 20 minutes on a fast PC and can take over an hour on a slow one. If something stops, fix
+The first build took about 35 minutes on the test PC and can take over an hour on a slower one. If something stops, fix
 what the message says and run it again: finished work is kept. `setup-android.cmd --check` only lists what
 is there and what is missing. To update, run the setup of the new version. **Uninstalling the app deletes
 your saves.**

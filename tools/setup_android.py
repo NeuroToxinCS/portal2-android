@@ -478,7 +478,7 @@ def prepared(linux_root):
 def build(linux_root):
     if not prepared(linux_root):
         tool('tools/gameprep.py', '--game', 'portal2', what='preparing the game files')
-    say(f'Translating and compiling the game with {build_jobs()} jobs. The first time takes 20 minutes on a fast PC, '
+    say(f'Translating and compiling the game with {build_jobs()} jobs. The first time takes about 25 minutes on a fast PC, '
         'an hour or more on a slow one,\nwith long silences. Later runs are quick. Keep the PC awake.')
     tool('tools/build_android.py', '--release', '--game', 'portal2', '--jobs', str(build_jobs()), '--deps', PREFIX,
          '--dxvk', DXVK, what='the build')
