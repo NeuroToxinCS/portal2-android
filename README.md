@@ -440,7 +440,8 @@ profiles.
   interface metadata generates the Steam bridge.
 - Touch controls inspired by
   [MacNativeGames](https://github.com/ly05010419/MacNativeGames) (MIT).
-- Android port: [DXVK](https://github.com/doitsujin/dxvk) (zlib) by Philip Rebohle
+- Android port by Dr. Ali Toma, written with Anthropic's Claude. It uses
+  [DXVK](https://github.com/doitsujin/dxvk) (zlib) by Philip Rebohle
   and contributors, modified; [libadrenotools](https://github.com/bylaws/libadrenotools)
   (BSD-2-Clause) by Billy Laws; [Mesa](https://mesa3d.org)'s Turnip driver, built by
   [StevenMXZ](https://github.com/StevenMXZ/Adreno-Tools-Drivers); Snapdragon Game Super

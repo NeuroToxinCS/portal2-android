@@ -2,7 +2,7 @@
 
 An unofficial Android (arm64) port of the project's native Portal 2 build, done by extending
 `kanapitsas/source-recomp` 0.4.0 with an Android platform layer. Personal use with your own copy of
-the game. Written with an AI coding agent (Anthropic's Claude) and debugged step by step with a Windows PC and a
+the game. Android port by Dr. Ali Toma, written with an AI coding agent (Anthropic's Claude) and debugged step by step with a Windows PC and a
 Galaxy Tab S8 Ultra, the only device tested so far. Not affiliated with Valve or with source-recomp's author.
 
 ## Install (Windows PC)
