@@ -5,7 +5,7 @@ An unofficial Android (arm64) port of the project's native Portal 2 build, done 
 the game. Written and debugged step by step with a Windows PC, a Galaxy Tab S8 Ultra and, later, a
 Galaxy S24 Ultra.
 
-## Status (6 December 2026)
+## Status (25 December 2026)
 
 | | |
 |---|---|
@@ -15,8 +15,8 @@ Galaxy S24 Ultra.
 | Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17), buffer-upload stalls (18). |
 | Renderer | **Direct3D 9 through DXVK on Vulkan (Turnip), default** since 6 Dec; OpenGL ES (togl -> gl4es) as fallback. See "Vulkan renderer". |
 | Lighting bug (19) | **Gone with DXVK** (GLaDOS eye, dark walls; reported by the person testing, 6 Dec). Still present on the OpenGL fallback. |
-| Performance | DXVK at native 2960x1848: about the same as OpenGL, 30-40 FPS in most levels, 15-17 in the GLaDOS wake-up scene (GPU-bound, see "Vulkan renderer"). |
-| Not done | touch controls, upscaling (GSR/FSR 1) and AA plan, OpenGL fallback re-test, pause/resume. |
+| Performance | Native 2960x1848: GLaDOS wake-up scene 35 FPS (GPU-bound, thermally throttled); 3/5-1/2 resolution with GSR 1: 58-63. Gel no longer drops to ~10 FPS. See "Vulkan renderer". |
+| Not done | touch controls, AA plan, FSR 1 option, CPU overhead work, frame generation, OpenGL fallback re-test, pause/resume. |
 
 Everything marked "believed" below was reasoned from the source or the logs and not confirmed.
 
@@ -276,7 +276,7 @@ DXVK's `libdxvk_d3d9.so` (DXVK v3.2, built with the NDK, patched), loaded by
    system driver; if that also fails (the stock Adreno 730 driver is **Vulkan 1.1**), the game stays on
    **OpenGL ES** and does not get `-vulkan`. `P2_RENDERER=opengl` forces OpenGL.
 3. DXVK gets the driver entry point (`dxvk_android_set_vk_loader`), the game's landscape display
-   modes plus 3/4, 2/3, 1/2 of the screen (`dxvk_android_set_modes`; Options > Video), and
+   modes plus 3/4, 2/3, 3/5, 1/2 of the screen (`dxvk_android_set_modes`; Options > Video), and
    `DXVK_CONFIG` with `d3d9.customVendorId = 10de` (NVIDIA, as on Metal; your own `DXVK_CONFIG` is
    appended). DXVK writes its shader cache to `<data>/.cache/dxvk`.
 
@@ -319,18 +319,63 @@ DXVK's `libdxvk_d3d9.so` (DXVK v3.2, built with the NDK, patched), loaded by
 * GLaDOS wake-up scene at native resolution: GPU busy 99% (`/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage`),
   main game thread ~50% of a core, DXVK threads 3-7%: **GPU-bound**. The GPU runs hot (79-80 C) and is
   thermally capped: 818 MHz top, cap seen at 492-734 MHz.
-* Not tested yet: the lower resolutions in Options > Video, the OpenGL fallback with this build,
+* Not tested yet: the OpenGL fallback with this build, custom driver zips, Half-Life 2.
   custom driver zips, Half-Life 2.
 
-**Next (agreed directions, not started)**
-1. Cheap measurements in the wake-up scene: Turnip `TU_DEBUG=gmem` vs `sysmem` (tile memory matters on
-   Adreno; Source switches render targets often), `P2_D3D9_VENDOR_ID=5143` (Qualcomm instead of NVIDIA
-   paths), `r_portal_stencil_depth 1`, MSAA off/2x/4x.
-2. Upscaling in DXVK's Android present step: Snapdragon GSR 1 (single pass, Adreno-tuned, BSD-3) as
-   default, FSR 1 (EASU+RCAS, MIT) as option; `P2_UPSCALER`, render scale. Temporal upscalers (FSR 2/3,
-   GSR 2) and frame generation need motion vectors Source does not produce: out of scope for now.
+**Upscaling (GSR 1, 25 Dec)**
+A back buffer smaller than the screen is enlarged by Snapdragon GSR 1 (BSD-3, edge-direction
+variant, `android/dxvk/dxvk-android.patch`, `shaders/dxvk_present_frag_gsr.frag`) in DXVK's present
+blit; a multisampled back buffer is resolved first. The HUD is part of the game picture, so it is
+upscaled too. game.log: `Upscaler: GSR 1, WxH (N samples) -> WxH`.
+* env.txt: `P2_UPSCALER=gsr` (default) | `bilinear` | `split` (bilinear left, GSR right);
+  `P2_UPSCALER_SHARPNESS=1.0..2.0` (default 2); `P2_UPSCALER_LIVE=<file>` holding one of those
+  words, re-read every second, to compare while playing.
+* Resolution: Options > Video. With Vulkan the saved value (`update/cfg/video.txt`) is now used at
+  launch; before, the port always forced the screen size.
+
+GLaDOS wake-up, the same scripted 36 s replayed from one save, each run started at about 55 C
+(average / slowest 3 s, FPS; 2x MSAA, shader detail Medium):
+
+| Render resolution | Bilinear | GSR 1 |
+|---|---|---|
+| 2960x1848 (native) | 35 / 28 | - |
+| 1972x1232 (2/3) | 50 / 43 | 56 / 49 |
+| 1776x1108 (3/5) | - | 58 / 54 |
+| 1480x924 (1/2) | 61 / 53 | 63 / 58 |
+
+GSR was not slower than the plain blit in these runs; the two sets were taken in separate builds
+and the GPU clock varies with temperature, so read a few FPS as noise. Cost per frame at native is
+about 16 M GPU cycles (60 FPS would need ~960 MHz; 818 is the top and it is not held). The GPU
+starts at 791 MHz and throttles to 421-640 within seconds. At 1/2 the main thread fills the frame
+(CPU-bound). Quality: GSR gives clean edges where the plain blit is blocky; it adds no detail.
+
+**Gel (paint blobs) frame rate (25 Dec)**
+Flowing gel dropped to ~10 FPS. Profiled with simpleperf: ~64% of the main thread was in one
+client.so function spinning until the blob workers finished or
+`r_paintblob_timeout_for_recycling_fragments` (100 ms) expired, while the 3 workers got ~0.12 s of
+CPU (guest threads run one at a time). Fix, now in the packaged launch arguments:
+`r_paintblob_max_number_of_threads 1` (worst second after a gel drop 10-12 -> 36 FPS at the same
+detail level) and `r_paintblob_highres_cube 0.8` (the detail levels set 1.4, visibly blocky).
+Tested with orange gel only. `cpu_level 0` also avoids the drop but lowers all effects.
+The same pattern (main thread spinning on workers) may exist elsewhere: a fairer guest gate
+(`runtime/scheduler.c`) is the general fix, not attempted.
+
+**CPU headroom**
+The tablet's cores are comparable to a desktop Core i7-4790K, on which Portal 2 runs far above
+200 FPS natively; we get about 55 in the gel room. Translated code, the guest gate and running one
+game thread at a time are the costs. In a no-gel profile about 15% of the main thread was port
+overhead (`rt_guest_poll`, TLS descriptor resolver, PLT, `rt_lookup`, `rt_dispatch`).
+
+**Next (ideas, not started)**
+1. CPU: reduce the port overhead above, then look at the translated code.
+2. A 40 FPS lock, then optionally frame generation from finished frames (40 x 3 = 120 Hz); cost on
+   this GPU unknown, adds input delay.
 3. AA: keep MSAA if it is cheap under Turnip GMEM; otherwise CMAA 2 or SMAA 1x before the upscaler.
-4. Later: a BC (DXT) decoder only for drivers without BC (not needed on this tablet).
+4. Cheap GPU measurements: Turnip `TU_DEBUG=gmem` vs `sysmem`, `P2_D3D9_VENDOR_ID=5143`,
+   `r_portal_stencil_depth 1`, MSAA off/2x/4x.
+5. FSR 1 as an option. Temporal upscalers need motion vectors the game does not produce (they could
+   perhaps be rebuilt from draw calls in DXVK: a large experiment).
+6. Later: a BC (DXT) decoder only for drivers without BC (not needed on this tablet).
 
 ## Your devices
 
@@ -375,7 +420,6 @@ The 16 numbered `android-port-overlay*.zip` files in the parent folder are earli
 * **No touch controls** (the iOS ones are UIKit): SDL turns touches into mouse clicks; use a gamepad or
   keyboard and mouse.
 * **Resolution**: OpenGL renders at the native screen size (2960x1848 on the tablet). With DXVK,
-  Options > Video also offers 3/4, 2/3 and 1/2 of the screen (scaled up at present, no upscaler yet;
-  untested).
+  Options > Video also offers 3/4, 2/3, 3/5 and 1/2 of the screen, enlarged with GSR 1.
 * **Steam** is the project's offline iOS stub: no achievements, cloud or multiplayer.
 * Sound, pause/resume, audio device changes: untested.
