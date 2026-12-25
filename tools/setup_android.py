@@ -260,11 +260,22 @@ def write_config(game_root, linux_root):
 
 # ---------------------------------------------------------------- tools
 
+def plain_path(path):
+    """Can Google's tools use this path? Java programs get their arguments in Windows' own code page (an Arabic
+    name does not exist in the Western one), and cmd cuts sdkmanager.bat's path at characters such as &."""
+    try:
+        str(path).encode('mbcs' if sys.platform == 'win32' else 'utf-8')
+    except UnicodeEncodeError:
+        return False
+    return not re.search(r'[&^%!]', str(path))
+
+
 def sdk_folder():
     for name in ('ANDROID_HOME', 'ANDROID_SDK_ROOT'):
-        if os.environ.get(name) and Path(os.environ[name]).is_dir():
+        if os.environ.get(name) and Path(os.environ[name]).is_dir() and plain_path(os.environ[name]):
             return Path(os.environ[name])
-    return Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk'
+    usual = Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk'   # contains the user's name
+    return usual if plain_path(usual) else Path(os.environ.get('SystemDrive', 'C:') + '/Android/Sdk')
 
 
 def java_version(home):
@@ -306,6 +317,8 @@ def use_tools():
     """What the build scripts look for, in this process and the ones it starts."""
     os.environ['ANDROID_HOME'] = str(sdk_folder())
     os.environ['ANDROID_NDK_HOME'] = str(sdk_folder() / 'ndk' / NDK)
+    if not plain_path(Path.home()):   # the key that signs the app: kept with the SDK, later updates need the same one
+        os.environ['P2_KEYSTORE'] = str(sdk_folder() / 'debug.keystore')
     folders = []
     if find_jdk():
         os.environ['JAVA_HOME'] = str(find_jdk())
@@ -324,9 +337,6 @@ def winget(package, name):
 
 
 def install_sdk(packages):
-    if re.search(r'[&^%!]', str(sdk_folder())):   # sdkmanager is a .bat file: cmd would cut the path there
-        raise Problem(f'Google\'s installer cannot use the folder {sdk_folder()} (special character in its name).\n'
-                      'Set the ANDROID_HOME environment variable to an existing folder such as C:\\Android, then run the setup again.')
     manager = next((path for path in sorted((sdk_folder() / 'cmdline-tools').glob('*/bin/sdkmanager.bat'), reverse=True)), None)
     if not manager:
         say('  Android command-line tools (Google, about 150 MB)')
@@ -585,6 +595,9 @@ def folder_gb(folder):
 def check_computer():
     if len(str(ROOT)) > 100:
         raise Problem(f'The folder name is too long for Windows build tools: move the project to a shorter one, e.g. C:\\portal2\n  {ROOT}')
+    if not plain_path(ROOT):
+        raise Problem('Google\'s tools cannot read the name of this folder. Move the project to one with plain English letters, '
+                      f'e.g. C:\\portal2\n  {ROOT}')
     total, _ = memory_gb()
     if total < 7:
         raise Problem(f'This PC has {total:.0f} GB of memory; the build needs 8 GB.')

@@ -158,10 +158,15 @@ class SetupAndroidTests(unittest.TestCase):
             setup.install_sdk([])
         self.assertTrue((sdk / 'cmdline-tools/latest/lib/other.jar').is_file())
 
-    def test_sdk_path_that_cmd_would_cut(self):
-        with mock.patch.object(setup, 'sdk_folder', return_value=Path('C:/Users/Tom&Jerry/Sdk')):
-            with self.assertRaisesRegex(setup.Problem, 'special character'):
-                setup.install_sdk([])
+    def test_user_names_that_googles_tools_cannot_read(self):
+        def folder(user):
+            with mock.patch.dict(setup.os.environ, {'LOCALAPPDATA': f'C:/Users/{user}/AppData/Local', 'SystemDrive': 'C:',
+                                                    'ANDROID_HOME': '', 'ANDROID_SDK_ROOT': ''}):
+                return setup.sdk_folder()
+        self.assertEqual(folder('Dr Ali'), Path('C:/Users/Dr Ali/AppData/Local/Android/Sdk'))
+        self.assertEqual(folder('Tom&Jerry'), Path('C:/Android/Sdk'))
+        with mock.patch.object(setup, 'plain_path', return_value=False):   # an Arabic name on a Western Windows
+            self.assertEqual(folder('x'), Path('C:/Android/Sdk'))
 
     def test_extract_refuses_paths_outside_the_folder(self):
         archive = self.root / 'bad.zip'

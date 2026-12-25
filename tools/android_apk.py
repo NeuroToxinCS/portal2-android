@@ -448,7 +448,7 @@ def main():
     # 4. align, sign
     aligned = work / 'aligned.apk'
     run([zipalign, '-f', '-p', '4', unsigned, aligned])
-    keystore = Path.home() / '.android/debug.keystore'
+    keystore = Path(os.environ.get('P2_KEYSTORE') or Path.home() / '.android/debug.keystore')
     if not keystore.is_file():
         keystore.parent.mkdir(parents=True, exist_ok=True)
         run([keytool, '-genkeypair', '-keystore', keystore, '-storepass', 'android', '-keypass', 'android', '-alias',
