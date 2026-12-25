@@ -24,8 +24,8 @@ Everything marked "believed" below was reasoned from the source or the logs and 
 **Portal 2 release (25 Dec):** built for Valve's Linux release of 7 December 2026 (Steam console:
 `download_depot 620 661 6767451192724244061`); `gameprep.py` and `build_android.py` stop on any other
 one. The base is still upstream 0.4.0, plus the pieces of upstream main listed in commit 877ab06.
-On the Tab S8 Ultra it starts, reaches the menu and loads saves made with the older release
-(sp_a1_wakeup, sp_a2_intro). Not confirmed in the logs yet: a new game, a new save, quitting.
+On the Tab S8 Ultra it starts, loads saves made with the older release (sp_a1_wakeup, sp_a2_intro),
+saves and loads again, and quits cleanly. Not tested: a full playthrough.
 The app, `linux/` and `prep/` must come from the same release: update all three together.
 
 ## How it works
