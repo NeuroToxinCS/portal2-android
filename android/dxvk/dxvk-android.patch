@@ -14,7 +14,7 @@ index bbfaee0..0a1b105 100644
    local:
      *;
 diff --git a/src/d3d9/d3d9_device.cpp b/src/d3d9/d3d9_device.cpp
-index 67577c5..296ea0f 100644
+index 67577c5..325aacc 100644
 --- a/src/d3d9/d3d9_device.cpp
 +++ b/src/d3d9/d3d9_device.cpp
 @@ -15,6 +15,7 @@
@@ -196,11 +196,29 @@ index 67577c5..296ea0f 100644
      PrepareDraw(PrimitiveType, false, false);
  
      uint32_t vertexCount = GetVertexCount(PrimitiveType, PrimitiveCount);
-@@ -6652,6 +6717,97 @@ namespace dxvk {
+@@ -6652,6 +6717,115 @@ namespace dxvk {
    }
  
  
++  void D3D9DeviceEx::LogNativeHudDraw(const char* reason) {
++    // The first few are enough to see why the feature is off
++    if (m_nativeHud.drawLogCount >= 12u)
++      return;
++
++    m_nativeHud.drawLogCount += 1u;
++
++    const auto& rs = m_state.renderStates;
++    Logger::info(str::format("Native HUD: ", reason,
++      ", z=", rs[D3DRS_ZENABLE], " blend=", rs[D3DRS_ALPHABLENDENABLE],
++      " stencil=", rs[D3DRS_STENCILENABLE], " func=", rs[D3DRS_STENCILFUNC],
++      " stride=", m_state.vertexDecl->GetSize(0)));
++  }
++
++
 +  void D3D9DeviceEx::StartNativeHud() {
++    if (unlikely(m_nativeHud.cleanFrames == 0u && m_nativeHud.drawLogCount < 12u))
++      LogNativeHudDraw("HUD found");
++
 +    m_nativeHud.started = true;
 +
 +    if (m_nativeHud.cleanFrames < D3D9NativeHud::CleanFrames)
@@ -294,7 +312,7 @@ index 67577c5..296ea0f 100644
    void D3D9DeviceEx::BindFramebuffer() {
      m_dirty.clr(D3D9DeviceDirtyFlag::Framebuffer);
  
-@@ -6659,6 +6815,17 @@ namespace dxvk {
+@@ -6659,6 +6833,17 @@ namespace dxvk {
  
      bool srgb = m_state.renderStates[D3DRS_SRGBWRITEENABLE];
  
@@ -312,7 +330,7 @@ index 67577c5..296ea0f 100644
      // The extents and sample counts of all render targets need to match.
      // There's a few exceptions for mismatching extents of depth stencil surfaces:
      //   - It is allowed to be larger than RT0.
-@@ -6854,6 +7021,26 @@ namespace dxvk {
+@@ -6854,6 +7039,26 @@ namespace dxvk {
          VkExtent2D { vp.Width,      vp.Height     }};
      }
  
@@ -340,7 +358,7 @@ index 67577c5..296ea0f 100644
        cViewport = state
      ] (DxvkContext* ctx) {
 diff --git a/src/d3d9/d3d9_device.h b/src/d3d9/d3d9_device.h
-index ce62183..f94cc74 100644
+index ce62183..dd6faa2 100644
 --- a/src/d3d9/d3d9_device.h
 +++ b/src/d3d9/d3d9_device.h
 @@ -1,9 +1,11 @@
@@ -355,7 +373,7 @@ index ce62183..f94cc74 100644
  #include "d3d9_include.h"
  #include "d3d9_cursor.h"
  #include "d3d9_format.h"
-@@ -209,6 +211,35 @@ namespace dxvk {
+@@ -209,6 +211,36 @@ namespace dxvk {
      uint16_t instanced = 0;
    };
  
@@ -385,13 +403,14 @@ index ce62183..f94cc74 100644
 +    bool                      violated    = false;    ///< Scene work after the HUD
 +    uint32_t                  cleanFrames = 0u;
 +    uint32_t                  logCount    = 0u;
++    uint32_t                  drawLogCount = 0u;
 +  };
 +
 +
    class D3D9DeviceEx final : public ComObjectClamp<IDirect3DDevice9Ex> {
      constexpr static uint32_t DefaultFrameLatency = 3;
      constexpr static uint32_t MaxFrameLatency     = 20;
-@@ -959,6 +990,38 @@ namespace dxvk {
+@@ -959,6 +991,51 @@ namespace dxvk {
  
      void BindFramebuffer();
  
@@ -406,19 +425,32 @@ index ce62183..f94cc74 100644
 +       || m_state.renderTargets[0].ptr() != m_nativeHud.backBuffer))
 +        return;
 +
-+      // The target has no depth-stencil buffer
-+      const bool depthTest = m_state.renderStates[D3DRS_ZENABLE] != 0
-+                          || m_state.renderStates[D3DRS_STENCILENABLE] != 0;
++      const auto& rs = m_state.renderStates;
 +
-+      if (m_nativeHud.started)
-+        m_nativeHud.violated |= depthTest;
-+      else if (!depthTest && m_state.renderStates[D3DRS_ALPHABLENDENABLE]
-+       && m_state.vertexDecl->GetSize(0) == D3D9NativeHud::VertexStride
-+       && !m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasPositionT))
-+        StartNativeHud();
++      // The target has no depth-stencil buffer. A stencil test
++      // that always passes does not change what is drawn.
++      const bool stencilMasks = rs[D3DRS_STENCILENABLE]
++        && (rs[D3DRS_STENCILFUNC] != D3DCMP_ALWAYS
++         || (rs[D3DRS_TWOSIDEDSTENCILMODE] && rs[D3DRS_CCW_STENCILFUNC] != D3DCMP_ALWAYS));
++      const bool needsDepthStencil = rs[D3DRS_ZENABLE] || stencilMasks;
++
++      if (m_nativeHud.started) {
++        if (unlikely(needsDepthStencil && !m_nativeHud.violated)) {
++          m_nativeHud.violated = true;
++          LogNativeHudDraw("scene draw after the HUD");
++        }
++      } else if (m_state.vertexDecl->GetSize(0) == D3D9NativeHud::VertexStride
++       && !m_state.vertexDecl->TestFlag(D3D9VertexDeclFlag::HasPositionT)) {
++        if (!needsDepthStencil && rs[D3DRS_ALPHABLENDENABLE])
++          StartNativeHud();
++        else
++          LogNativeHudDraw("not a HUD draw");
++      }
 +    }
 +
 +    void StartNativeHud();
++
++    void LogNativeHudDraw(const char* reason);
 +
 +    void BeginNativeHudFrame(
 +            D3D9Surface*              backBuffer,
@@ -430,7 +462,7 @@ index ce62183..f94cc74 100644
      void BindViewportAndScissor();
  
      inline bool IsNVDepthBoundsTestEnabled () {
-@@ -1603,6 +1666,9 @@ namespace dxvk {
+@@ -1603,6 +1680,9 @@ namespace dxvk {
  
      Com<D3D9Surface, false>         m_autoDepthStencil;
  
@@ -442,10 +474,10 @@ index ce62183..f94cc74 100644
  
 diff --git a/src/d3d9/d3d9_drawlog.h b/src/d3d9/d3d9_drawlog.h
 new file mode 100644
-index 0000000..656a958
+index 0000000..dfa95fd
 --- /dev/null
 +++ b/src/d3d9/d3d9_drawlog.h
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,98 @@
 +#pragma once
 +
 +// source-recomp: one-frame draw log, used to find where the game starts drawing
@@ -536,6 +568,7 @@ index 0000000..656a958
 +        " z=", uint32_t(state.renderStates[D3DRS_ZENABLE]),
 +        " zw=", uint32_t(state.renderStates[D3DRS_ZWRITEENABLE]),
 +        " blend=", uint32_t(state.renderStates[D3DRS_ALPHABLENDENABLE]),
++        " st=", uint32_t(state.renderStates[D3DRS_STENCILENABLE]), "/", uint32_t(state.renderStates[D3DRS_STENCILFUNC]),
 +        " sc=", uint32_t(state.renderStates[D3DRS_SCISSORTESTENABLE]),
 +        " srgb=", uint32_t(state.renderStates[D3DRS_SRGBWRITEENABLE]),
 +        " tex0=", tex));
@@ -544,7 +577,7 @@ index 0000000..656a958
 +
 +}
 diff --git a/src/d3d9/d3d9_swapchain.cpp b/src/d3d9/d3d9_swapchain.cpp
-index 452f131..f32ace8 100644
+index 452f131..bf2d40a 100644
 --- a/src/d3d9/d3d9_swapchain.cpp
 +++ b/src/d3d9/d3d9_swapchain.cpp
 @@ -1,3 +1,4 @@
@@ -552,11 +585,16 @@ index 452f131..f32ace8 100644
  #include "d3d9_swapchain.h"
  #include "d3d9_surface.h"
  #include "d3d9_monitor.h"
-@@ -125,6 +126,11 @@ namespace dxvk {
+@@ -125,6 +126,16 @@ namespace dxvk {
      if (m_backBuffers.empty())
        return D3D_OK;
  
 +    D3D9DrawLog::present(m_backBuffers[0].ptr());
++
++    if (unlikely(m_loggedHudState < 0 && m_parent->m_implicitSwapchain.ptr() != this)) {
++      m_loggedHudState = 0;
++      Logger::info("Native HUD: not used, additional swap chain");
++    }
 +
 +    m_presentHudTarget = m_parent->m_implicitSwapchain.ptr() == this
 +      && m_parent->FinishNativeHudFrame() && m_hudTarget != nullptr;
@@ -564,7 +602,7 @@ index 452f131..f32ace8 100644
      uint32_t presentInterval = m_presentParams.PresentationInterval;
  
      // This is not true directly in d3d9 to to timing differences that don't matter for us.
-@@ -857,6 +863,10 @@ namespace dxvk {
+@@ -857,6 +868,10 @@ namespace dxvk {
      Rc<DxvkImage> swapImage = m_backBuffers[0]->GetCommonTexture()->GetImage();
      Rc<DxvkImageView> swapImageView = m_backBuffers[0]->GetCommonTexture()->GetSampleView(false);
  
@@ -575,7 +613,7 @@ index 452f131..f32ace8 100644
      // Presentation semaphores and WSI swap chain image
      PresenterSync sync = { };
      Rc<DxvkImage> backBuffer;
-@@ -868,6 +878,9 @@ namespace dxvk {
+@@ -868,6 +883,9 @@ namespace dxvk {
          {  int32_t(m_srcRect.left),                    int32_t(m_srcRect.top)                    },
          { uint32_t(m_srcRect.right - m_srcRect.left), uint32_t(m_srcRect.bottom - m_srcRect.top) } };
  
@@ -585,7 +623,7 @@ index 452f131..f32ace8 100644
        VkRect2D dstRect = {
          {  int32_t(m_dstRect.left),                    int32_t(m_dstRect.top)                    },
          { uint32_t(m_dstRect.right - m_dstRect.left), uint32_t(m_dstRect.bottom - m_dstRect.top) } };
-@@ -946,6 +959,84 @@ namespace dxvk {
+@@ -946,6 +964,91 @@ namespace dxvk {
        m_backBuffers[i]->Swap(m_backBuffers[i - 1].ptr());
  
      m_parent->m_dirty.set(D3D9DeviceDirtyFlag::Framebuffer);
@@ -610,6 +648,13 @@ index 452f131..f32ace8 100644
 +      && dst.width > src.width && dst.height > src.height
 +      && m_srcRect.left == 0 && uint32_t(m_srcRect.right)  == src.width
 +      && m_srcRect.top  == 0 && uint32_t(m_srcRect.bottom) == src.height;
++
++    if (m_loggedHudState != int32_t(enable)) {
++      m_loggedHudState = int32_t(enable);
++      Logger::info(str::format("Native HUD: ", enable ? "ready" : "not used", ", back buffer ",
++        src.width, "x", src.height, ", screen ", dst.width, "x", dst.height,
++        ", setting ", s_nativeHud.load() ? 1 : 0, ", partial ", m_partialCopy ? 1 : 0));
++    }
 +
 +    if (!enable) {
 +      DestroyNativeHud();
@@ -670,7 +715,7 @@ index 452f131..f32ace8 100644
    }
  
  
-@@ -976,6 +1067,8 @@ namespace dxvk {
+@@ -976,6 +1079,8 @@ namespace dxvk {
  
  
    void D3D9SwapChainEx::DestroyBackBuffers() {
@@ -679,7 +724,7 @@ index 452f131..f32ace8 100644
      for (auto& backBuffer : m_backBuffers)
        backBuffer->ClearContainer();
  
-@@ -1492,3 +1585,12 @@ namespace dxvk {
+@@ -1492,3 +1597,12 @@ namespace dxvk {
    }
  
  }
@@ -693,10 +738,10 @@ index 452f131..f32ace8 100644
 +}
 +#endif
 diff --git a/src/d3d9/d3d9_swapchain.h b/src/d3d9/d3d9_swapchain.h
-index 330b211..7062a3b 100644
+index 330b211..8fc1d14 100644
 --- a/src/d3d9/d3d9_swapchain.h
 +++ b/src/d3d9/d3d9_swapchain.h
-@@ -162,6 +162,14 @@ namespace dxvk {
+@@ -162,6 +162,15 @@ namespace dxvk {
      D3D9WindowContext*        m_wctx = nullptr;
  
      std::vector<Com<D3D9Surface, false>> m_backBuffers;
@@ -705,6 +750,7 @@ index 330b211..7062a3b 100644
 +    Rc<DxvkSwapchainBlitter>  m_hudBlitter;
 +    Com<D3D9Surface, false>   m_hudTarget;
 +    bool                      m_presentHudTarget = false;
++    int32_t                   m_loggedHudState   = -1;
 +
 +    void PrepareNativeHud();
 +    void DestroyNativeHud();
