@@ -259,7 +259,7 @@ its console to `portal2-userdata/portal2/console.log`).
     the camera cutout. Tested: Home at the main menu, reopen -> menu redrawn, full 2960x1848.
     Not yet tested: resume in a level.
 
-20. **Crash when quitting** (found 25 Dec 2026, fix not yet confirmed on the tablet). After the game's main had
+21. **Crash when quitting** (found 25 Dec 2026, fix not yet confirmed on the tablet). After the game's main had
     returned, `rt_destroy` aborted ("cannot destroy runtime with an attached foreign thread"), at every quit;
     settings were already written. On Android the process now ends without it (`src/main.c`,
     `android/main_android.c`). To check how the app ended: `adb shell dumpsys activity exit-info
