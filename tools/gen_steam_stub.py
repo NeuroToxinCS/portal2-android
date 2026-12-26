@@ -51,6 +51,10 @@ RESPONSES = {
     'SteamAPI_ISteamInput_Init': 'return true;',
     # Connexion au serveur local (aussi en solo) : ticket factice non vide.
     'SteamAPI_ISteamUser_InitiateGameConnection_DEPRECATED': 'return steam_stub_ticket(a1, a2);',
+    # SDK 1.40 names of the same two calls (Portal Stories: Mel).
+    'SteamAPI_ISteamUser_InitiateGameConnection': 'return steam_stub_ticket(a1, a2);',
+    'SteamAPI_ISteamGameServer_SendUserConnectAndAuthenticate':
+        f'if (a4) *(uint64_t *)a4 = {STEAM_ID}ull; return true;',
     'SteamAPI_ISteamUser_GetAuthSessionTicket':
         'int32_t n = steam_stub_ticket(a1, a2); if (a3) *(uint32_t *)a3 = (uint32_t)n; return n > 0 ? 1u : 0u;',
     'SteamAPI_ISteamGameServer_GetAuthSessionTicket':
