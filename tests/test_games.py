@@ -121,7 +121,8 @@ class IosProfiles(unittest.TestCase):
 
     def test_every_game_has_an_ios_profile(self):
         table = self.c_table()
-        ios_games = {k: g for k, g in games.GAMES.items() if g.get('ios', True)}
+        # Mel has no iPhone app, but the Android app uses the same table.
+        ios_games = {k: g for k, g in games.GAMES.items() if g.get('ios', True) or k == 'mel'}
         self.assertEqual(set(table), set(ios_games))
         for name, game in ios_games.items():
             row = table[name]
