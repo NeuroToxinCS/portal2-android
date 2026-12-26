@@ -35,6 +35,15 @@ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 
 void **steam_stub_vtable(const char *version);   // steam_stub_generated.c
 
+void *steam_stub_interface(const char *version);
+// SteamClient017 slot 24, GetISteamUnifiedMessages (SDK 1.40, Portal Stories: Mel): no
+// flat function, so the generated table has nothing there. The game gets an object
+// like any other interface, not NULL.
+static void *unified_messages(void *self, int32_t user, int32_t pipe, const char *version) {
+    (void)self; (void)user; (void)pipe;
+    return steam_stub_interface(version);
+}
+
 void *steam_stub_interface(const char *version) {
     if (!version) return NULL;
     pthread_mutex_lock(&lock);
@@ -46,6 +55,7 @@ void *steam_stub_interface(const char *version) {
         found = &interfaces[interface_count++];
         // SDK récents (HL2) : appels par emplacement, table générée par version.
         void **table = steam_stub_vtable(version);
+        if (table && !strcmp(version, "SteamClient017")) table[24] = (void *)unified_messages;
         found->vtable = table ? table : zero_vtable;
         snprintf(found->version, sizeof(found->version), "%s", version);
         fprintf(stderr, "[steam-stub] interface %s\n", version);

@@ -458,7 +458,8 @@ static int method_shim(CPU *c, const char *name) {
     pthread_mutex_unlock(&lock);
     if (iface < 0) return 0;
     const SteamMethodInfo *m = find_method(name);
-    if (!m && virtual_bridge(c, name, table, iface)) return 1;
+    // A generated entry without a flat function (fn NULL) may still be bridged by hand.
+    if ((!m || !m->fn) && virtual_bridge(c, name, table, iface)) return 1;
     if (!m) fail(c, "Steam: %s has no flat function in SDK 1.53a%s", name, "");
     if (!m->fn) {
         snprintf(message, sizeof(message), "Steam: %s (vtable slot %u) is not bridged: %s", name, m->slot, m->why);
