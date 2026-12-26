@@ -826,9 +826,11 @@ def cpuid_probe(function):
 
 
 def lift(entry, insns, entries=frozenset(), callees=None, tables=None, setjmp=None, delta=None,
-         abi=False, report=None):
+         abi=False, report=None, noreturn=None):
     """Translate one function. `setjmp(target)` tells whether a direct call
     target is setjmp; its return sites become resume points for longjmp.
+    `noreturn(target)`: the direct call never returns, so no flag crosses it
+    (GCC puts cold blocks right after `call __stack_chk_fail`).
     `delta` (C expression): relocatable code of a PE plugin, every code
     address and relocated value is then address + delta. `abi`: flags do
     not cross calls and ret (see dead_flags). `report` (dict): filled with
@@ -860,13 +862,15 @@ def lift(entry, insns, entries=frozenset(), callees=None, tables=None, setjmp=No
         flow[pc] = successors
         pending.extend(successors)
         nxt, op, args = insns[pc]
-        if op == 'call' and setjmp is not None:
+        if op == 'call' and (setjmp is not None or noreturn is not None):
             try:
                 target = int(args, 0)
             except ValueError:
                 target = None
-            if target is not None and setjmp(target):
+            if target is not None and setjmp is not None and setjmp(target):
                 resume.add(nxt)
+            if target is not None and noreturn is not None and noreturn(target):
+                flow[pc] = []   # what follows is still translated (pending), only the flag flow stops
     if not os.environ.get('P2_LIFT_KEEP_FLAGS'):
         proof = {} if report is not None else None
         translated = dead_flags(translated, flow, frozenset(resume), abi, entry, proof)
@@ -1210,6 +1214,9 @@ class JumpTables:
 
 MSK_BITS = {8: 0xff, 16: 0xffff, 32: 0xffffffff}
 SETJMP_IMPORTS = frozenset({'_setjmp', 'setjmp', '__sigsetjmp', 'sigsetjmp'})
+# Imports whose shim always traps (runtime/fortify.c, rt_trap). Only the one actually met:
+# without it Portal Stories: Mel's engine.so refutes the ABI flags mode for the whole game.
+NORETURN_IMPORTS = frozenset({'__stack_chk_fail'})
 
 
 def import_called(target, insns, imports, tables):
@@ -1768,6 +1775,7 @@ def _generate_job(job):
     number, roots = job
     insns, imports, tables = _JOB['insns'], _JOB['imports'], _JOB['tables']
     setjmp = lambda t: import_called(t, insns, imports, tables) in SETJMP_IMPORTS
+    noreturn = lambda t: import_called(t, insns, imports, tables) in NORETURN_IMPORTS
     functions, used_imports, pending = {}, set(), list(reversed(roots))
     initial, optional, skipped, failed = set(roots), _JOB['optional'], [], []
     # Preuve des drapeaux (dead_flags) : fonctions vivantes à l'entrée, appels
@@ -1792,7 +1800,7 @@ def _generate_job(job):
                 if not _claim(entry):
                     continue
                 functions[entry] = lift(entry, insns, _JOB['entries'], callees, tables, setjmp,
-                                        abi=_JOB['abi'], report=report)
+                                        abi=_JOB['abi'], report=report, noreturn=noreturn)
                 proof['direct'] |= callees
                 proof['switch_cases'] |= report.get('switch_cases', set())
                 if 'entry_live' in report:

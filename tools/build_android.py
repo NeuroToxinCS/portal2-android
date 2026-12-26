@@ -291,6 +291,9 @@ def main():
             *([str(dxvk / 'lib/libadrenotools.a'), str(dxvk / 'lib/liblinkernsbypass.a')] if dxvk else []),
             f'-L{deps}/lib', '-lSDL2', '-lOpenSLES', '-llog', '-landroid', '-ldl', '-lm', '-lz',
             '-Wl,-soname,libmain.so', '-Wl,--no-undefined', '-Wl,--exclude-libs,ALL',
+            # Calls between our own files go straight to the function: without this each one
+            # goes through the PLT (47,000 entries, 3.3% of the main thread).
+            '-Wl,-Bsymbolic-functions',
             '-Wl,-z,max-page-size=16384', '-Wl,--build-id=sha1']
     print('linking libmain.so ...')
     linked = subprocess.run(link, capture_output=True, text=True)

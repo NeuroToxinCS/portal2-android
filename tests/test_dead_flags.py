@@ -258,6 +258,15 @@ class Proof(unittest.TestCase):
         report = self.proof(program(('cmp', 'eax, 1'), ('call', '0x9000'), ('jb', '0x1000'), ('ret', '')))
         self.assertEqual(report['read_after_call'], [(0x1004, lift.CF, [(0x1008, 'cond', 'jb 0x1000')])])
 
+    def test_nothing_is_read_after_a_call_that_never_returns(self):
+        # GCC: `call __stack_chk_fail` followed by a cold block that other code jumps to.
+        insns = program(('cmp', 'eax, 1'), ('jp', '0x100c'), ('call', '0x9000'), ('jne', '0x1000'), ('ret', ''))
+        self.assertIn('read_after_call', self.proof(insns))
+        report = {}
+        code, _ = lift.lift(0x1000, insns, report=report, noreturn=lambda target: target == 0x9000)
+        self.assertNotIn('read_after_call', report)
+        self.assertIn('L100c:', code)   # the block is still translated
+
     def test_inline_memcmp_after_call_is_not_a_read(self):
         insns = program(('call', '0x9000'), ('mov', 'esi, eax'), ('mov', 'ecx, 5'),
                         ('repz', 'cmpsb byte ptr [esi], byte ptr es:[edi]'), ('seta', 'al'), ('ret', ''))
