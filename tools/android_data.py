@@ -31,6 +31,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import android_apk
 import games
 import localconfig
 
@@ -134,6 +135,10 @@ def main():
     ADB = find_adb()
     config = localconfig.for_game(args.game)
     game = games.profile(config)
+    global PACKAGE, DEVICE_DIR
+    if game['name'] in android_apk.APPS:   # one app per game
+        PACKAGE = android_apk.APPS[game['name']][0]
+        DEVICE_DIR = f'/sdcard/Android/data/{PACKAGE}/files'
     android = Path(game['build_dir']) / 'android'
     if args.command != 'data' or not args.rest or args.rest[0] != 'check':
         select_device()

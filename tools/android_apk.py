@@ -22,6 +22,8 @@ import shutil
 import subprocess
 import sys
 import zipfile
+import zlib
+import struct
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -30,6 +32,12 @@ import localconfig
 
 ROOT = Path(__file__).resolve().parent.parent
 PACKAGE = 'com.p2recomp.portal2'
+# Per game: package, app name, import folder on internal storage, mod folder, data folders listed to the user.
+APPS = {
+    'portal2': (PACKAGE, 'Portal 2', 'Portal2', 'portal2', 'bin, platform, update, portal2, portal2_dlc1, portal2_dlc2'),
+    'mel': ('com.p2recomp.mel', 'Portal Stories Mel', 'PortalMel', 'portal_stories',
+            'bin, platform, portal2, portal2_dlc2, portal_stories'),
+}
 MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{package}"
     android:versionCode="3" android:versionName="0.1.2" android:installLocation="auto">
@@ -43,12 +51,12 @@ MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
-    <application android:label="Portal 2" android:allowBackup="false" android:hasCode="true" android:debuggable="true"
+    <application android:label="{label}" android:allowBackup="false" android:hasCode="true" android:debuggable="true"
         android:extractNativeLibs="true" android:largeHeap="true" android:hardwareAccelerated="true" android:isGame="true"
         android:resizeableActivity="false" android:requestLegacyExternalStorage="true">
         <!-- ImportActivity (the launcher) moves files copied into /sdcard/Portal2 with a progress
              screen, then starts the game (P2Activity) -->
-        <activity android:name=".ImportActivity" android:label="Portal 2" android:exported="true"
+        <activity android:name=".ImportActivity" android:label="{label}" android:exported="true"
             android:screenOrientation="sensorLandscape" android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation">
             <intent-filter>
@@ -56,7 +64,7 @@ MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
-        <activity android:name=".P2Activity" android:label="Portal 2" android:exported="true"
+        <activity android:name=".P2Activity" android:label="{label}" android:exported="true"
             android:launchMode="singleInstance" android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
             android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
@@ -354,6 +362,33 @@ public class ImportActivity extends Activity {
 '''
 
 
+def icon_png(ico):
+    """The largest picture of a .ico as PNG bytes, or None (no Pillow needed: a PNG entry as
+    it is, else a 32-bit bitmap rewritten)."""
+    try:
+        data = ico.read_bytes()
+        count = struct.unpack_from('<H', data, 4)[0]
+        entries = [struct.unpack_from('<BBBBHHII', data, 6 + 16 * i) for i in range(count)]
+        width, height, _, _, _, bits, size, start = max(entries, key=lambda e: (e[0] or 256, e[5]))
+        picture = data[start:start + size]
+        if picture[:4] == b'\x89PNG':
+            return picture
+        header, w, h = struct.unpack_from('<Iii', picture, 0)
+        if bits != 32 or struct.unpack_from('<H', picture, 14)[0] != 32:
+            return None
+        h //= 2   # colour rows followed by the transparency mask
+        rows = bytearray()
+        for y in range(h - 1, -1, -1):   # bitmaps are stored bottom-up, BGRA
+            row = bytearray(picture[header + 4 * w * y:header + 4 * w * (y + 1)])
+            row[0::4], row[2::4] = row[2::4], row[0::4]
+            rows += b'\0' + row
+        chunk = lambda kind, body: struct.pack('>I', len(body)) + kind + body + struct.pack('>I', zlib.crc32(kind + body))
+        return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0))
+                + chunk(b'IDAT', zlib.compress(bytes(rows), 9)) + chunk(b'IEND', b''))
+    except (OSError, ValueError, struct.error):
+        return None
+
+
 def sdk_root(given):
     for candidate in (given, os.environ.get('ANDROID_HOME'), os.environ.get('ANDROID_SDK_ROOT'),
                       os.environ.get('LOCALAPPDATA') and Path(os.environ['LOCALAPPDATA']) / 'Android/Sdk',
@@ -424,25 +459,42 @@ def main():
     java, javac, keytool = find_java_tool('java'), find_java_tool('javac'), find_java_tool('keytool')
     print(f'SDK {sdk}, {platform.name}, build-tools {tools.name}')
 
+    if game['name'] not in APPS:
+        sys.exit(f'android_apk: no Android app for {game["name"]}')
+    package, label, folder, mod, folders = APPS[game['name']]
+    import_activity = (IMPORT_ACTIVITY.replace('bin, platform, update, portal2, portal2_dlc1, portal2_dlc2', folders)
+                       .replace('game/portal2"', f'game/{mod}"').replace('Portal2', folder).replace('Portal 2', label)
+                       .replace('@PACKAGE@', package))
     work = android / 'apk'
     shutil.rmtree(work, ignore_errors=True)
-    (work / 'src/' / PACKAGE.replace('.', '/')).mkdir(parents=True)
+    (work / 'src/' / package.replace('.', '/')).mkdir(parents=True)
     (work / 'classes').mkdir()
     (work / 'dex').mkdir()
-    (work / 'AndroidManifest.xml').write_text(MANIFEST.format(package=PACKAGE), encoding='utf-8')
+    (work / 'AndroidManifest.xml').write_text(MANIFEST.format(package=package, label=label), encoding='utf-8')
     libraries = [name[3:-3] for name in ('libhidapi.so', 'libSDL2.so', 'libmain.so') if (lib_dir / name).exists()]
-    (work / 'src' / PACKAGE.replace('.', '/') / 'P2Activity.java').write_text(
-        ACTIVITY.format(package=PACKAGE, libraries=', '.join(f'"{l}"' for l in libraries)), encoding='utf-8')
-    (work / 'src' / PACKAGE.replace('.', '/') / 'ImportActivity.java').write_text(
-        IMPORT_ACTIVITY.replace('@PACKAGE@', PACKAGE), encoding='utf-8')
+    (work / 'src' / package.replace('.', '/') / 'P2Activity.java').write_text(
+        ACTIVITY.format(package=package, libraries=', '.join(f'"{l}"' for l in libraries)), encoding='utf-8')
+    (work / 'src' / package.replace('.', '/') / 'ImportActivity.java').write_text(
+        import_activity, encoding='utf-8')
 
     # 1. manifest + assets (launch.args) -> base.apk
     base = work / 'base.apk'
+    # The icon comes from the user's own copy of the game, never from the repository.
+    icon = icon_png(Path(config.get('game_root', '')) / 'portal2.ico')
+    resources = []
+    if icon:
+        (work / 'res/drawable-nodpi').mkdir(parents=True)
+        (work / 'res/drawable-nodpi/icon.png').write_bytes(icon)
+        run([aapt2, 'compile', '--dir', work / 'res', '-o', work / 'res.zip'])
+        resources = [work / 'res.zip']
+        manifest = work / 'AndroidManifest.xml'
+        manifest.write_text(manifest.read_text(encoding='utf-8').replace(
+            '<application ', '<application android:icon="@drawable/icon" '), encoding='utf-8')
     link = [aapt2, 'link', '-o', base, '-I', android_jar, '--manifest', work / 'AndroidManifest.xml',
             '--min-sdk-version', '29', '--target-sdk-version', '34']
     if (android / 'assets').is_dir():
         link += ['-A', android / 'assets']
-    run(link)
+    run(link + resources)
     # 2. Java -> classes.dex
     sources = [str(p) for p in java_sources.rglob('*.java')] + [str(p) for p in (work / 'src').rglob('*.java')]
     run([javac, '-encoding', 'UTF-8', '--release', '11', '-Xlint:-options', '-classpath', android_jar,

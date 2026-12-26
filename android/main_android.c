@@ -180,7 +180,8 @@ int main(int argc, char **argv) {
     char *env_text = read_file_note(path, env_note, sizeof(env_note));
     if (env_text) { read_lines(env_text, set_variable); free(env_text); }
     args_note[0] = 0;
-    setenv("P2_GAME", "portal2", 0);
+    // One APK per game (tools/android_apk.py): the data folder holds the package name.
+    setenv("P2_GAME", strstr(data, "/com.p2recomp.mel/") ? "mel" : "portal2", 0);
     setenv("P2_FONT_DIRS", "/system/fonts", 0);
     setenv("P2_LOG_FILE", "game.log", 0);
 
