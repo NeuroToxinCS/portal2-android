@@ -29,6 +29,7 @@ typedef struct CPU {
     XMM xmm[8];
     uint32_t tid;         // index du thread invité
     uint64_t mm[8];       // MMX : registres distincts de st[] (x87 en double, voir float_lift.py)
+    uint32_t poll_ticks;  // rt_poll: polls made while another thread waits for the guest lock
 } CPU;
 
 extern uint8_t *M;   // base hôte de l'espace d'adressage invité (4 Go réservés)
@@ -331,13 +332,17 @@ RT_ALWAYS_INLINE uint64_t rt_compare_exchange64_mem(uint8_t *mem, CPU *c, uint32
 #define rt_return(cpu) ((void)((cpu)->eip = POP(cpu)))
 void rt_call(RT_NOESCAPE CPU *c, uint32_t target, uint32_t expected_return);
 void rt_guest_poll(void);
+void rt_guest_yield(void);
 // Threads bloqués sur le verrou invité (scheduler.c). Le code généré ne cède
 // que s'il y en a : test en ligne, sans appel ni accès _Thread_local.
 extern _Atomic unsigned rt_guest_waiting;
 extern _Atomic unsigned rt_sigchld_pending;
 void rt_signal_poll(RT_NOESCAPE CPU *c);
 RT_ALWAYS_INLINE void rt_poll(CPU *c) {
-    if (__builtin_expect(atomic_load_explicit(&rt_guest_waiting, memory_order_relaxed) != 0, 0)) rt_guest_poll();
+    // Some thread is nearly always waiting, so this path is hot too: the count is kept in the
+    // CPU, not in a _Thread_local (a resolver call per access in an Android shared library).
+    if (__builtin_expect(atomic_load_explicit(&rt_guest_waiting, memory_order_relaxed) != 0, 0) &&
+        !(++c->poll_ticks & 1023)) rt_guest_yield();
     if (__builtin_expect(atomic_load_explicit(&rt_sigchld_pending, memory_order_relaxed) != 0, 0)) rt_signal_poll(c);
 }
 // Appel et saut directs du code généré vers une fonction traduite connue

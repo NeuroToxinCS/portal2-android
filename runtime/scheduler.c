@@ -63,6 +63,11 @@ void rt_guest_poll(void) {
     // Test global d'abord : les _Thread_local coûtent un appel _tlv_get_addr sur macOS.
     if(!atomic_load_explicit(&rt_guest_waiting,memory_order_relaxed))return;
     if(!depth || (++ticks & 1023))return;
+    rt_guest_yield();
+}
+// One turn for the waiting threads; rt_poll (rt.h) calls it once every 1024 polls.
+void rt_guest_yield(void) {
+    if(!depth)return;
     unsigned saved=rt_guest_suspend();
     sched_yield();
     rt_guest_resume(saved);
