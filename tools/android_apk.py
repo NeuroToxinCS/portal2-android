@@ -53,7 +53,7 @@ MANIFEST = '''<?xml version="1.0" encoding="utf-8"?>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
     <application android:label="{label}" android:allowBackup="false" android:hasCode="true" android:debuggable="true"
         android:extractNativeLibs="true" android:largeHeap="true" android:hardwareAccelerated="true" android:isGame="true"
-        android:resizeableActivity="false" android:requestLegacyExternalStorage="true">
+        android:resizeableActivity="false" android:requestLegacyExternalStorage="true" android:appCategory="game">
         <!-- ImportActivity (the launcher) moves files copied into /sdcard/Portal2 with a progress
              screen, then starts the game (P2Activity) -->
         <activity android:name=".ImportActivity" android:label="{label}" android:exported="true"
