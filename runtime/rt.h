@@ -29,7 +29,7 @@ typedef struct CPU {
     XMM xmm[8];
     uint32_t tid;         // index du thread invité
     uint64_t mm[8];       // MMX : registres distincts de st[] (x87 en double, voir float_lift.py)
-    uint32_t poll_ticks;  // rt_poll: polls made while another thread waits for the guest lock
+    int32_t poll_budget;  // rt_poll: polls left before the shared flags are read again
 } CPU;
 
 extern uint8_t *M;   // base hôte de l'espace d'adressage invité (4 Go réservés)
@@ -333,17 +333,23 @@ RT_ALWAYS_INLINE uint64_t rt_compare_exchange64_mem(uint8_t *mem, CPU *c, uint32
 void rt_call(RT_NOESCAPE CPU *c, uint32_t target, uint32_t expected_return);
 void rt_guest_poll(void);
 void rt_guest_yield(void);
+void rt_poll_slow(RT_NOESCAPE CPU *c);
+#define RT_POLL_INTERVAL 1024
 // Threads bloqués sur le verrou invité (scheduler.c). Le code généré ne cède
 // que s'il y en a : test en ligne, sans appel ni accès _Thread_local.
 extern _Atomic unsigned rt_guest_waiting;
 extern _Atomic unsigned rt_sigchld_pending;
 void rt_signal_poll(RT_NOESCAPE CPU *c);
+// Every call and backward branch comes here: only the thread's own CPU is touched. The two
+// flags are written by other threads, and reading them each time cost ~5% of the main thread.
 RT_ALWAYS_INLINE void rt_poll(CPU *c) {
-    // Some thread is nearly always waiting, so this path is hot too: the count is kept in the
-    // CPU, not in a _Thread_local (a resolver call per access in an Android shared library).
-    if (__builtin_expect(atomic_load_explicit(&rt_guest_waiting, memory_order_relaxed) != 0, 0) &&
-        !(++c->poll_ticks & 1023)) rt_guest_yield();
+    if (__builtin_expect(--c->poll_budget < 0, 0)) rt_poll_slow(c);
+}
+// Around imports (rt.c): a loop that sleeps between two looks at a flag polls too rarely for
+// the interval, so a pending SIGCHLD is seen at once there.
+RT_ALWAYS_INLINE void rt_poll_import(CPU *c) {
     if (__builtin_expect(atomic_load_explicit(&rt_sigchld_pending, memory_order_relaxed) != 0, 0)) rt_signal_poll(c);
+    rt_poll(c);
 }
 // Appel et saut directs du code généré vers une fonction traduite connue
 // (tools/lift.py, link_direct). Hors RT_TRACED_CALLS, ni verrou invité (le

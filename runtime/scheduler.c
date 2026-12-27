@@ -65,7 +65,13 @@ void rt_guest_poll(void) {
     if(!depth || (++ticks & 1023))return;
     rt_guest_yield();
 }
-// One turn for the waiting threads; rt_poll (rt.h) calls it once every 1024 polls.
+// Slow side of rt_poll (rt.h), once every RT_POLL_INTERVAL polls.
+void rt_poll_slow(CPU *c) {
+    c->poll_budget = RT_POLL_INTERVAL - 1;
+    if (atomic_load_explicit(&rt_guest_waiting, memory_order_relaxed)) rt_guest_yield();
+    if (atomic_load_explicit(&rt_sigchld_pending, memory_order_relaxed)) rt_signal_poll(c);
+}
+// One turn for the waiting threads.
 void rt_guest_yield(void) {
     if(!depth)return;
     unsigned saved=rt_guest_suspend();
