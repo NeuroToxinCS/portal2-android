@@ -206,6 +206,12 @@ def main():
                     'Direct3D 9 through DXVK/Vulkan, see README-ANDROID "Vulkan renderer"')
     ap.add_argument('--objdump', help='LLVM objdump for the lift (default: the NDK\'s)')
     ap.add_argument('--reuse-generated', action='store_true', help='see above')
+    pgo = ap.add_mutually_exclusive_group()
+    pgo.add_argument('--pgo-generate', action='store_true',
+                     help='measuring version for profile-guided optimisation: plays slower and writes <data>/pgo.profraw every 20 s')
+    pgo.add_argument('--pgo-use', type=Path, metavar='PROFDATA', help='optimise with a profile merged by llvm-profdata')
+    ap.add_argument('--profile-list', type=Path, help='with --pgo-generate: clang -fprofile-list file, the functions to measure')
+    ap.add_argument('--order-file', type=Path, help='linker symbol order, hottest functions first: busy code on fewer pages')
     games.add_argument(ap)
     ap.add_argument('--layout', type=Path, help='default: <build_dir>/prep/layout.json of the game')
     ap.add_argument('--jobs', type=int, default=os.cpu_count() or 1)
@@ -260,13 +266,29 @@ def main():
                        '-Iruntime']
     sources = build_dir / 'gen/src'
     units = runtime_units(game['program'], deps, dxvk, args.api, args.opt, args.fast_memory)
+    # Like build_game.py: the profile's content is part of the object keys.
+    profile, identity_suffix = [], ''
+    if args.pgo_generate:
+        profile = ['-fprofile-instr-generate', '-DRT_PGO_GENERATE']
+        if args.profile_list:
+            profile.append(f'-fprofile-list={args.profile_list.resolve().as_posix()}')
+            identity_suffix = build_game.digest(args.profile_list.read_bytes())
+    elif args.pgo_use:
+        # -pgso=false: code the recording never reached keeps its normal optimisation.
+        profile = [f'-fprofile-instr-use={args.pgo_use.resolve().as_posix()}', '-Wno-profile-instr-unprofiled',
+                   '-Wno-profile-instr-out-of-date', '-mllvm', '-pgso=false']
+        identity_suffix = build_game.digest(args.pgo_use.read_bytes())
+    sections = ['-ffunction-sections'] if args.order_file else []
+    generated_flags += [*profile, *sections]
+    units = [(source, [*flags, *profile, *sections]) for source, flags in units]
     units += [(str(sources / name), generated_flags) for name in sorted(manifest['shards'])]
     units.append((str(sources / 'dispatch.c'), generated_flags))
     plugins_use_objdump(args.objdump or str(tools['llvm-objdump']))
     plugin_sources, _ = build_game.generate_plugins(config, build_dir / 'gen/pe')
     units += [(str(p), generated_flags) for p in plugin_sources]
     identity = subprocess.run([str(tools['clang']), '--version'], capture_output=True, text=True, check=True).stdout
-    cache = out_dir / 'obj'
+    identity += identity_suffix
+    cache = out_dir / ('obj-pgo-generate' if args.pgo_generate else 'obj')
     error_log = out_dir / 'compile-errors.txt'
     record_compile_errors(error_log)
     try:
@@ -294,7 +316,10 @@ def main():
             # Calls between our own files go straight to the function: without this each one
             # goes through the PLT (47,000 entries, 3.3% of the main thread).
             '-Wl,-Bsymbolic-functions',
-            '-Wl,-z,max-page-size=16384', '-Wl,--build-id=sha1']
+            '-Wl,-z,max-page-size=16384', '-Wl,--build-id=sha1',
+            *(['-fprofile-instr-generate'] if args.pgo_generate else []),
+            *([f'-Wl,--symbol-ordering-file={args.order_file.resolve().as_posix()}', '-Wl,--no-warn-symbol-ordering']
+              if args.order_file else [])]
     print('linking libmain.so ...')
     linked = subprocess.run(link, capture_output=True, text=True)
     if linked.returncode:

@@ -171,6 +171,13 @@ int main(int argc, char **argv) {
     if (!root) { __android_log_print(ANDROID_LOG_ERROR, TAG, "pas de dossier de données"); return 2; }
     char data[PATH_MAX];
     snprintf(data, sizeof(data), "%s", root);
+#ifdef RT_PGO_GENERATE
+    // build_android.py --pgo-generate: runtime/profile.c writes this file every 20 s.
+    extern void __llvm_profile_set_filename(const char *);
+    static char profile_path[PATH_MAX];   // LLVM keeps the pointer
+    snprintf(profile_path, sizeof(profile_path), "%s/pgo.profraw", root);
+    __llvm_profile_set_filename(profile_path);
+#endif
     setenv("HOME", data, 1);   // les chemins relatifs (P2_LOG_FILE) sont relatifs à ce dossier
 
     // env.txt d'abord : il peut régler P2_LOG_FILE, P2_GAME, P2_RENDERER...
