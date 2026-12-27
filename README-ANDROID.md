@@ -541,6 +541,54 @@ The runtime targets API 29 (Android 10) as a minimum; that does not limit newer 
 targets SDK 34 on purpose (believed: Android 16 stops honouring a locked orientation on large screens
 for apps targeting it; this game needs landscape; untested).
 
+## Portal Stories: Mel (experimental, branch `mel-android`)
+
+A second app, `com.p2recomp.mel`, made from your own copy of Portal Stories: Mel (free on Steam for
+Portal 2 owners). It installs beside Portal 2 and has its own data and saves. It uses Mel's own 2021
+Linux engine, as the Mac version does ([docs/mel.md](docs/mel.md) says what differs from Portal 2).
+
+**The one-command setup (`setup-android.cmd`) does not build Mel.** Every step is by hand.
+
+**Tested** on the Tab S8 Ultra only: menu, New Game, and all 22 `st_` maps load and run without a
+crash. Not played through. Sound and save/load were not checked specifically.
+
+1. Have Mel installed with Steam. In the Steam console, `download_depot 317400 317404` for the Linux
+   engine (about 90 MB).
+2. Get two 32-bit Linux libraries from Debian and put `libstdc++.so.6` and `libgcc_s.so.1` in one folder
+   (a `.deb` is an `ar` archive holding a `data.tar.xz`):
+   * <http://deb.debian.org/debian/pool/main/g/gcc-10/libstdc++6_10.2.1-6_i386.deb>
+   * <http://deb.debian.org/debian/pool/main/g/gcc-10/libgcc-s1_10.2.1-6_i386.deb>
+3. `config/local.json`:
+   ```json
+   { "game": "mel", "game_root": "<.../steamapps/common/Portal Stories Mel>",
+     "linux_root": "<.../depot_317404>", "system_lib_dir": "<folder from step 2>",
+     "steam_appid": 317400, "depot_id": 317404 }
+   ```
+4. Build as above with `--game mel`: `gameprep.py`, `build_android.py --release`, `android_apk.py`,
+   then `android_data.py --game mel install` and `android_data.py --game mel data` (about 9 GB).
+
+The dependencies and the DXVK bundle are the same as for Portal 2. The app is in `build/mel/android/`.
+
+### Profile-guided build (optional)
+
+`build_android.py` can optimise the app with a recording of your own play.
+
+1. `build_android.py --game mel --release --pgo-generate --profile-list <list>`: `<list>` is a clang
+   `-fprofile-list` file naming the functions to measure (the ones a `simpleperf` recording shows as
+   busy). Measuring every function is too big to be practical.
+2. Install, play. The app writes `pgo.profraw` in its data folder every 20 s. It **appends** a full
+   snapshot each time, so the last one is the whole session (`tail -c <size of one snapshot>`), and the
+   file grows while the game is open.
+3. `llvm-profdata merge -o mel.profdata <snapshot>`, then `build_android.py --game mel --release
+   --pgo-use mel.profdata --order-file <symbols, hottest first>`.
+
+A profile belongs to one build of the converted code: record it again after the converter or the game
+files change.
+
+Measured on the Tab S8 Ultra (27 Dec 2026), one outdoor street scene in Mel, 1480x924 with Sharp HUD,
+CPU capped by the tablet at 1843 MHz: 27-28 FPS before, 35-36 FPS after. The "after" build also has a
+cheaper runtime poll, so the gain is not the profile alone. Other scenes and devices were not measured.
+
 ## Repository and history
 
 Based on source-recomp 0.4.0 (upstream commit `0301551`). The first Android commit is the port as it stood

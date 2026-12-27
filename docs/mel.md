@@ -2,7 +2,7 @@
 
 The same pipeline also recompiles **Portal Stories: Mel** (Steam app 317400, a
 Portal 2 community mod shipped with its own 2021 Linux build of the Portal 2
-engine, mod `portal_stories`). It is experimental and **macOS only** for now:
+engine, mod `portal_stories`). It is experimental and **macOS only** for now (an Android build, also experimental, is described in [README-ANDROID](../README-ANDROID.md)):
 the Mac app starts, plays the Bink menu video, loads chambers across chapters
 1–4 on Metal or OpenGL, and saves and loads games cleanly, but a full
 playthrough has not been completed yet and additional indirect call roots may
