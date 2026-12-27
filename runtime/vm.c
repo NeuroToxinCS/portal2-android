@@ -4,6 +4,10 @@
 #include <sys/mman.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <string.h>
+#include <stdatomic.h>
+
+void rt_want_huge_pages(void *start, size_t size);   // also called by rt.c
 
 uint8_t rt_vm_permissions[(RT_VM_END - RT_VM_BEGIN) / 4096] __attribute__((aligned(64)));
 typedef struct Mapping { uint32_t address, size; int anonymous; struct Mapping *next; } Mapping;
@@ -15,6 +19,27 @@ uint64_t rt_host_page_size(void) {
     uint64_t page = atomic_load_explicit(&cached, memory_order_relaxed);
     if (!page) { page = (uint64_t)sysconf(_SC_PAGESIZE); atomic_store_explicit(&cached, page, memory_order_relaxed); }
     return page;
+}
+// Transparent huge pages (2 MB) for guest memory: Linux only gives one at the first touch when
+// a mapping covers it, and the guest heap grows in small pieces, so without this request the
+// game ran on 4 KB pages alone. The kernel then also merges them in the background.
+// P2_HUGE_PAGES=0 turns it off.
+void rt_want_huge_pages(void *start, size_t size) {
+#ifdef MADV_HUGEPAGE
+    static _Atomic int wanted = -1;
+    int on = atomic_load_explicit(&wanted, memory_order_relaxed);
+    if (on < 0) {
+        const char *value = getenv("P2_HUGE_PAGES");
+        on = !(value && !strcmp(value, "0"));
+        atomic_store_explicit(&wanted, on, memory_order_relaxed);
+        fprintf(stderr, "large pages for guest memory: %s\n", on ? "requested" : "off");
+    }
+    int saved = errno;
+    if (on) madvise(start, size, MADV_HUGEPAGE);   // a refusal only means small pages
+    errno = saved;
+#else
+    (void)start; (void)size;
+#endif
 }
 static unsigned page_flags(int protection) {
     // On i386 a writable/executable page is also readable.
@@ -69,6 +94,7 @@ uint32_t rt_mmap(CPU *c, uint32_t hint, uint32_t length, int protection, uint32_
     if (flags & 0x20) { native_flags |= MAP_ANON; fd = -1; offset = 0; }
     int native_protection = (int)page_flags(protection) & 3;
     if (mmap(M + address, size, native_protection, native_flags, fd, (off_t)offset) == MAP_FAILED) { free(m); return UINT32_MAX; }
+    if ((flags & 0x22) == 0x22) rt_want_huge_pages(M + address, size);   // private and anonymous
     m->address = address; m->size = align_up(length, 4096); m->anonymous = (flags & 0x20) != 0;
     m->next = *link; *link = m;
     memset(rt_vm_permissions + ((address - RT_VM_BEGIN) >> 12), (int)page_flags(protection), align_up(length, 4096) / 4096);

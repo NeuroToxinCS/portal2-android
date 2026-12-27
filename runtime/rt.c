@@ -95,6 +95,7 @@ static void install_fault_handlers(void) {
     sigaction(SIGBUS, &action, NULL);
 }
 
+void rt_want_huge_pages(void *start, size_t size);   // vm.c
 int rt_init(void) {
     if (M) return -1;
     install_fault_handlers();
@@ -102,6 +103,7 @@ int rt_init(void) {
                    MAP_PRIVATE | MAP_ANON, -1, 0);
     if (p == MAP_FAILED) { perror("guest address space"); return -1; }
     M = p;
+    rt_want_huge_pages(M, (size_t)address_space);   // the module images; rt_mmap asks for its own mappings
     // RT_RETURN_SENTINEL is the return address of every outermost guest
     // frame. Unwinders (libgcc's fallback for frames without FDE) read the
     // code at a return address to detect signal trampolines: back it with a
