@@ -479,7 +479,10 @@ static GLenum check_framebuffer_status(GLenum target) {
 // Niveaux et LOD de mipmaps : gl4es (pensé pour ES 2) les garde pour lui sans
 // les transmettre ; en ES 3 ils existent. Sans eux, une chaîne de mipmaps
 // partielle (MAX_LEVEL réglé par togl) rend la texture incomplète : noire.
-static int level_parameter(GLenum name) { return name >= 0x813A && name <= 0x813D; }
+// De même pour la comparaison des textures de profondeur (COMPARE_MODE, COMPARE_FUNC) : sans
+// elle, une carte d'ombre lue par un sampler2DShadow ne compare rien et tout est éclairé.
+static int compare_parameter(GLenum name) { return name == GL_TEXTURE_COMPARE_MODE || name == GL_TEXTURE_COMPARE_FUNC; }
+static int level_parameter(GLenum name) { return (name >= 0x813A && name <= 0x813D) || compare_parameter(name); }
 static void es_level_parameter(GLenum target, GLenum name, GLfloat value) {
     if (target != GL_TEXTURE_2D && target != GL_TEXTURE_CUBE_MAP) return;
     GLint unit = GL_TEXTURE0, name_bound = 0, real_unit = GL_TEXTURE0, real_bound = 0;
@@ -490,7 +493,7 @@ static void es_level_parameter(GLenum target, GLenum name, GLfloat value) {
     if (real_unit != unit) glActiveTexture((GLenum)unit);
     real_get_integerv(target == GL_TEXTURE_2D ? GL_TEXTURE_BINDING_2D : GL_TEXTURE_BINDING_CUBE_MAP, &real_bound);
     if (real_bound != name_bound) glBindTexture(target, (GLuint)name_bound);
-    if (name == 0x813C || name == 0x813D) glTexParameteri(target, name, (GLint)value);
+    if (name == 0x813C || name == 0x813D || compare_parameter(name)) glTexParameteri(target, name, (GLint)value);
     else glTexParameterf(target, name, value);
     if (real_bound != name_bound) glBindTexture(target, (GLuint)real_bound);
     if (real_unit != unit) glActiveTexture((GLenum)real_unit);
@@ -835,6 +838,51 @@ static void tex_sub_image_2d(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLs
     { GLint previous = unpack_alignment_push(1); g4_tex_sub_image_2d_plain(t, l, x, y, w, h, f, GL_UNSIGNED_BYTE, narrow); unpack_alignment_pop(previous); }
     free(narrow);
     u16_log("sub", texture, l, w, h, f, "narrow", pbo, d, n0);
+}
+
+// Diagnostic (P2_PASS_DUMP, runtime/gl.c) : état réel du pilote ES pour chaque échantillonneur du programme courant.
+void rt_android_gl_dump_textures(FILE *out) {
+    // Par dlsym : un appel direct irait chez gl4es (voir es_fn).
+#define ES(name) static __typeof__(&name) name##_; if (!name##_) *(void **)&name##_ = dlsym(gles, #name); if (!name##_) return
+    ES(glGetIntegerv);    ES(glGetActiveUniform);    ES(glGetUniformiv);    ES(glGetUniformLocation);
+    ES(glGetTexParameteriv);    ES(glGenFramebuffers);    ES(glBindFramebuffer);    ES(glFramebufferTexture2D);
+    ES(glCheckFramebufferStatus);    ES(glReadPixels);    ES(glDeleteFramebuffers);    ES(glGetError);
+#undef ES
+    while (glGetError_()) {}
+    GLint program = 0, active = GL_TEXTURE0, count = 0;
+    glGetIntegerv_(GL_CURRENT_PROGRAM, &program); glGetIntegerv_(GL_ACTIVE_TEXTURE, &active);
+    if (!program) return;
+    glGetProgramiv((GLuint)program, GL_ACTIVE_UNIFORMS, &count);
+    for (GLint i = 0; i < count; ++i) {
+        char name[64]; GLint size = 0, unit = 0, tex = 0; GLenum type = 0;
+        glGetActiveUniform_((GLuint)program, (GLuint)i, sizeof(name), NULL, &size, &type, name);
+        int cube = type == GL_SAMPLER_CUBE, flat = type == GL_SAMPLER_2D || type == GL_SAMPLER_2D_SHADOW;
+        if (!strncmp(name, "p2_", 3)) { glGetUniformiv_((GLuint)program, glGetUniformLocation_((GLuint)program, name), &unit); fprintf(out, "  %s=%#x\n", name, (unsigned)unit); continue; }
+        if (!cube && !flat) continue;
+        glGetUniformiv_((GLuint)program, glGetUniformLocation_((GLuint)program, name), &unit);
+        glActiveTexture(GL_TEXTURE0 + (GLenum)unit);
+        GLenum target = cube ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D; GLint minf = 0, magf = 0, base = 0, max = 0, wrap = 0, compare = 0;
+        glGetIntegerv_(cube ? GL_TEXTURE_BINDING_CUBE_MAP : GL_TEXTURE_BINDING_2D, &tex);
+        glGetTexParameteriv_(target, GL_TEXTURE_MIN_FILTER, &minf); glGetTexParameteriv_(target, GL_TEXTURE_MAG_FILTER, &magf);
+        glGetTexParameteriv_(target, GL_TEXTURE_BASE_LEVEL, &base); glGetTexParameteriv_(target, GL_TEXTURE_MAX_LEVEL, &max);
+        glGetTexParameteriv_(target, GL_TEXTURE_WRAP_S, &wrap); glGetTexParameteriv_(target, GL_TEXTURE_COMPARE_MODE, &compare);
+        fprintf(out, "  %s unit %d %s tex %d min %#x mag %#x base %d max %d wrap %#x compare %#x", name, unit, cube ? "cube" : "2d", tex, minf, magf, base, max, wrap, compare);
+        if (cube && tex) {   // un texel au centre de chaque face
+            GLint draw = 0, read = 0; GLuint fbo; glGetIntegerv_(GL_DRAW_FRAMEBUFFER_BINDING, &draw); glGetIntegerv_(GL_READ_FRAMEBUFFER_BINDING, &read);
+            glGenFramebuffers_(1, &fbo); glBindFramebuffer_(GL_READ_FRAMEBUFFER, fbo);
+            for (int f = 0; f < 6; ++f) {
+                unsigned char texel[4] = {0};
+                glFramebufferTexture2D_(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_CUBE_MAP_POSITIVE_X + (GLenum)f, (GLuint)tex, 0);
+                if (glCheckFramebufferStatus_(GL_READ_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) { fprintf(out, " face%d ?", f); continue; }
+                glReadPixels_(8, 8, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, texel);
+                fprintf(out, " face%d %d,%d,%d,%d", f, texel[0], texel[1], texel[2], texel[3]);
+            }
+            glBindFramebuffer_(GL_READ_FRAMEBUFFER, (GLuint)read); glDeleteFramebuffers_(1, &fbo); (void)draw;
+        }
+        fputc('\n', out);
+    }
+    glActiveTexture((GLenum)active);
+    GLenum error = glGetError_(); if (error) fprintf(out, "  erreur GL %#x\n", error);
 }
 
 // Références directes de gl.c, que gl4es n'exporte pas sous ces noms.

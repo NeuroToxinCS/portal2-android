@@ -405,8 +405,12 @@ static void pass_draw_detail(void) {
 // P2_PASS_DUMP=<dossier> (avec P2_PASS_TRACE) : pour chaque tracé de l'image tracée, draws.txt reçoit
 // le programme, ses constantes et ses attributs (réglages, premier sommet) ; les sources de chaque
 // programme vont dans prog<N>_<i>.glsl.
+static FILE *pass_dump_file;
+#ifdef __ANDROID__
+void rt_android_gl_dump_textures(FILE *out);   // runtime/android/gl_android.c
+#endif
 static void pass_dump(CPU *c, const char *name) {
-    static const char *dir; static int read; static FILE *out; static uint8_t seen[8192];
+    static const char *dir; static int read; static uint8_t seen[8192];
     static void (*geti)(GLenum, GLint *); static GLint (*location)(GLuint, const char *);
     static void (*uniformfv)(GLuint, GLint, GLfloat *); static void (*attribiv)(GLuint, GLenum, GLint *);
     static void (*attribfv)(GLuint, GLenum, GLfloat *); static void (*attribptr)(GLuint, GLenum, void **);
@@ -416,7 +420,7 @@ static void pass_dump(CPU *c, const char *name) {
     if (!read) {
         read = 1; dir = getenv("P2_PASS_DUMP");
         if (dir && *dir) {
-            char path[1024]; snprintf(path, sizeof(path), "%s/draws.txt", dir); out = fopen(path, "w");
+            char path[1024]; snprintf(path, sizeof(path), "%s/draws.txt", dir); pass_dump_file = fopen(path, "w");
             geti = rt_host_gl_symbol(NULL, "glGetIntegerv"); location = rt_host_gl_symbol(NULL, "glGetUniformLocation");
             uniformfv = rt_host_gl_symbol(NULL, "glGetUniformfv"); attribiv = rt_host_gl_symbol(NULL, "glGetVertexAttribiv");
             attribfv = rt_host_gl_symbol(NULL, "glGetVertexAttribfv"); attribptr = rt_host_gl_symbol(NULL, "glGetVertexAttribPointerv");
@@ -425,6 +429,7 @@ static void pass_dump(CPU *c, const char *name) {
             subdata = rt_host_gl_symbol(NULL, "glGetBufferSubData");
         }
     }
+    FILE *out = pass_dump_file;
     if (!out || !geti || !location || !uniformfv || !attribiv || !attribfv || !attribptr || !attached || !source || !attrloc || !bind || !subdata) return;
     GLint program = 0; geti(0x8B8D, &program);
     if (!program) return;
@@ -532,6 +537,9 @@ static int gl_execute(CPU *c, const char *name, const RtGlEntry *entry, void *fn
     uint32_t query_args = c->esp + 4;   // arguments, relus après l'appel (requêtes d'occlusion)
     int handled = entry->thunk(c, fn);
     if (__builtin_expect(pass_state == 2, 0)) {
+#ifdef __ANDROID__
+        if (pass_dump_file && is_draw_call(name)) rt_android_gl_dump_textures(pass_dump_file);
+#endif
         if (!strncmp(name, "glBeginQuery", 12))
             pass_printf("  %s(%#x, %u)\n", name, R32(query_args), R32(query_args + 4));
         else if (!strncmp(name, "glGetQueryObject", 16) && R32(query_args + 8))

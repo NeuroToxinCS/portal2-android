@@ -415,10 +415,28 @@ index 25d2d74..5d9e309 100644
          #if 0
          pixel_thirdscale(pixels, &half, width, height, GL_RGBA, GL_UNSIGNED_BYTE);
 diff --git a/src/gl/texture_params.c b/src/gl/texture_params.c
-index 96e0720..7eade69 100644
+index 96e0720..1fd0523 100644
 --- a/src/gl/texture_params.c
 +++ b/src/gl/texture_params.c
-@@ -861,7 +861,7 @@ void realize_textures(int drawing) {
+@@ -175,6 +175,8 @@ gltexture_t* gl4es_getTexture(GLenum target, GLuint texture) {
+     }
+     return tex;
+ }
++static int cube_units;  // units above this one never had a cube map bound
++
+ void APIENTRY_GL4ES gl4es_glBindTexture(GLenum target, GLuint texture) {
+     noerrorShim();
+     DBG(printf("glBindTexture(%s, %u), active=%i, client=%i, list.active=%p (compiling=%d, pending=%d)\n", PrintEnum(target), texture, glstate->texture.active, glstate->texture.client, glstate->list.active, glstate->list.compiling, glstate->list.pending);)
+@@ -205,6 +207,8 @@ void APIENTRY_GL4ES gl4es_glBindTexture(GLenum target, GLuint texture) {
+             case GL_TEXTURE_CUBE_MAP_NEGATIVE_Y:
+             case GL_TEXTURE_CUBE_MAP_POSITIVE_Z:
+             case GL_TEXTURE_CUBE_MAP_NEGATIVE_Z:
++                realize_active();   // Portal 2: the driver may still be on another unit, the cube map went there
++                if (cube_units < glstate->texture.active+1) cube_units = glstate->texture.active+1;
+                 gles_glBindTexture(target, tex?tex->glname:0);
+                 break;
+             case GL_TEXTURE_1D:
+@@ -861,7 +865,7 @@ void realize_textures(int drawing) {
  #endif
      for (int i=0; i<glstate->bound_changed; i++) {
          // get highest priority texture unit
@@ -427,6 +445,20 @@ index 96e0720..7eade69 100644
          int tgt = ENABLED_TEX2D; // default to TEX2D
          if(IS_TEX3D(tmp))
              tgt = ENABLED_TEX3D;
+@@ -940,6 +944,13 @@ void realize_textures(int drawing) {
+         }
+         realize_1texture(target, i, tex, glstate->samplers.sampler[i]);
+     }
++    // Portal 2: the loop above only handles the 2D texture of each unit, so the filters and wrap modes of
++    // cube maps never reached the driver. A cube map without mipmaps kept the default filter, which needs
++    // them: incomplete, read as black (projected lights on walls and floors).
++    if(drawing) for (int i=0; i<cube_units; i++) {
++        gltexture_t *cube = glstate->texture.bound[i][ENABLED_CUBE_MAP];
++        if(cube && cube->glname) realize_1texture(GL_TEXTURE_CUBE_MAP, i, cube, glstate->samplers.sampler[i]);
++    }
+     glstate->bound_changed = 0;
+ }
+ 
 diff --git a/src/gl/uniform.c b/src/gl/uniform.c
 index 98b5614..2783476 100644
 --- a/src/gl/uniform.c
