@@ -162,6 +162,36 @@ void rt_ios_srgb_decode(GLenum target, GLint value);
 void rt_ios_srgb_wrap_mode(GLenum target, GLenum name, GLint value);
 void *rt_ios_srgb_wrap(const char *name, void *fn);
 static void (*es_shader_source)(GLuint, GLsizei, const GLchar *const *, const GLint *);
+// Comptage de pixels (requêtes GL_SAMPLES_PASSED, plus bas) : ES 3.1 et un compteur atomique
+// dans les nuanceurs de fragments. P2_GL_OCCLUSION=0 : pas de comptage, exposition fixe.
+static int counting(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("P2_GL_OCCLUSION");
+        GLint major = 0, minor = 0, counters = 0;
+        real_get_integerv(GL_MAJOR_VERSION, &major); real_get_integerv(GL_MINOR_VERSION, &minor);
+        if (major > 3 || (major == 3 && minor >= 1)) real_get_integerv(0x92D6 /* MAX_FRAGMENT_ATOMIC_COUNTERS */, &counters);
+        on = counters > 0 && !(e && *e == '0');
+        fprintf(stderr, "[gl-android] pixel counts: %s (ES %d.%d, %d fragment counters)\n", on ? "yes" : "no", major, minor, counters);
+    }
+    return on;
+}
+// Le moteur mesure l'exposition avec luminance_compare_ps20b : le pixel vaut 1 si sa luminance est
+// dans l'intervalle demandé, 0 sinon. ES ne compte pas les pixels d'une requête (oui ou non
+// seulement) : le nuanceur les compte lui-même, dans une petite cible à part (pixel_redirect). Reconnu par son texte (gl4es retire les commentaires).
+static char *count_pixels(char *shader) {
+    static const char entry[] = "\nvoid main() {\n    p2_main();\n";
+    char *head = strstr(shader, "precision highp float;\n"), *body = strstr(shader, entry), *out;
+    if (!head || !body || !strstr(shader, "0.7154") || !strstr(shader, "FragDepth") || !strstr(shader, "gl4es_FragData[0]") ||
+        !strstr(shader, "r0.xxxx * r0.yyyy")) return shader;
+    size_t after = (size_t)(body - shader) + sizeof(entry) - 1;
+    if (asprintf(&out, "%.*slayout(binding = 0, offset = 0) uniform highp atomic_uint p2_pixels;\n%.*s"
+                 "    if (gl4es_FragData[0].w > 0.5) atomicCounterIncrement(p2_pixels);\n%s", (int)(head - shader), shader,
+                 (int)(after - (size_t)(head - shader)), head, shader + after) < 0) return shader;
+    static int logged; if (!logged++) fprintf(stderr, "[gl-android] exposure shader counts its pixels\n");
+    free(shader);
+    return out;
+}
 static void shader_source(GLuint shader, GLsizei count, const GLchar *const *strings, const GLint *lengths) {
     const char *version = (const char *)real_get_string(GL_VERSION);
     if (!version || !strstr(version, "OpenGL ES 3") || count <= 0) { es_shader_source(shader, count, strings, lengths); return; }
@@ -176,6 +206,11 @@ static void shader_source(GLuint shader, GLsizei count, const GLchar *const *str
     *at = 0;
     GLint type = 0; glGetShaderiv(shader, GL_SHADER_TYPE, &type);
     char *converted = rt_essl1_to_essl3(joined, type == GL_FRAGMENT_SHADER, rt_ios_srgb_enabled());
+    // Compteurs atomiques : GLSL ES 3.10, le même pour tous (un programme ne mélange pas les versions).
+    if (converted && counting() && !strncmp(converted, "#version 300 es", 15)) {
+        converted[10] = '1';
+        if (type == GL_FRAGMENT_SHADER) converted = count_pixels(converted);
+    }
     // P2_IOS_DEBUG_UV=1 : chaque shader de fragments qui reçoit oT0 affiche
     // fract(oT0.xy) (diagnostic des coordonnées de texture).
     if (RT_IOS_DEBUG_BUILD && converted && type == GL_FRAGMENT_SHADER && getenv("P2_IOS_DEBUG_UV") && strstr(converted, "in vec4 oT0;")) {
@@ -302,7 +337,12 @@ static BgraEntry *bgra_entry(GLuint program) {
     *victim = (BgraEntry){program, es_get_uniform_location(program, "p2_bgra"), ~0u, bgra_generation};
     return victim;
 }
-int gl4es_p2_bgra_program(GLuint program) { BgraEntry *e = bgra_entry(program); return e && e->location >= 0; }
+static GLuint pixel_query;   // requête GL_SAMPLES_PASSED ouverte
+static void pixel_redirect(GLuint program);
+int gl4es_p2_bgra_program(GLuint program) {
+    if (__builtin_expect(pixel_query != 0, 0)) pixel_redirect(program);   // appelé par gl4es juste avant chaque tracé
+    BgraEntry *e = bgra_entry(program); return e && e->location >= 0;
+}
 void gl4es_p2_bgra_mask(GLuint program, unsigned mask) {
     BgraEntry *e = bgra_entry(program);
     if (!e || e->location < 0 || e->value == mask) return;
@@ -433,8 +473,8 @@ static const GLubyte *get_string(GLenum name) {
         char *copy = strdup((const char *)s), *hit;
         while (copy && (hit = strstr(copy, "GL_EXT_direct_state_access")))
             memset(hit, ' ', strlen("GL_EXT_direct_state_access"));
-        if (!copy || asprintf(&extensions, "%s%s%s", copy, es_fence_sync ? " GL_ARB_sync" : "",
-                              " GL_EXT_texture_sRGB_decode") < 0) { free(copy); return s; }
+        if (!copy || asprintf(&extensions, "%s%s%s%s", copy, es_fence_sync ? " GL_ARB_sync" : "",
+                              " GL_EXT_texture_sRGB_decode", counting() ? " GL_ARB_occlusion_query" : "") < 0) { free(copy); return s; }
         free(copy);
     }
     return (const GLubyte *)extensions;
@@ -840,6 +880,156 @@ static void tex_sub_image_2d(GLenum t, GLint l, GLint x, GLint y, GLsizei w, GLs
     u16_log("sub", texture, l, w, h, f, "narrow", pbo, d, n0);
 }
 
+// ---- requêtes GL_SAMPLES_PASSED ----
+// Celles de gl4es rendent toujours 0. Ici : le compteur de count_pixels quand le nuanceur
+// d'exposition a tracé, sinon la réponse oui/non du pilote (1 ou 0), qui suffit aux tests de
+// visibilité (le moteur compare deux requêtes). Le compteur est dans un tampon projeté en permanence
+// (EXT_buffer_storage), lu en mémoire sans appel au pilote ni attente du GPU. Un résultat
+// est annoncé prêt PIXEL_DELAY images après la requête, le GPU a fini depuis longtemps. (Une fence
+// interrogée sans vidage ne se signalait jamais sur Adreno.)
+#define PIXEL_DELAY 4
+#define SAMPLES_PASSED 0x8914
+#define ATOMIC_COUNTER_BUFFER 0x92C0
+typedef struct { GLuint buffer, any, result, scale; volatile GLuint *count; unsigned frame; int pending, exposure; } PixelQuery;
+static unsigned swaps;   // images présentées
+static PixelQuery pixel_queries[4096];
+static struct {
+    void (*GenBuffers)(GLsizei, GLuint *); void (*BindBuffer)(GLenum, GLuint); void (*BindBufferBase)(GLenum, GLuint, GLuint);
+    void (*BufferData)(GLenum, GLsizeiptr, const void *, GLenum); void *(*MapBufferRange)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
+    GLboolean (*UnmapBuffer)(GLenum); void (*MemoryBarrier)(GLbitfield); void (*GenQueries)(GLsizei, GLuint *);
+    void (*BufferStorage)(GLenum, GLsizeiptr, const void *, GLbitfield);
+    void (*BeginQuery)(GLenum, GLuint); void (*EndQuery)(GLenum); void (*GetQueryObjectuiv)(GLuint, GLenum, GLuint *);
+} px;
+static void (*g4_begin_query)(GLenum, GLuint), (*g4_end_query)(GLenum), (*g4_query_iv)(GLuint, GLenum, GLint *),
+            (*g4_query_uiv)(GLuint, GLenum, GLuint *);
+static int pixel_queries_ready(void) {
+    static int ready = -1;
+    if (ready >= 0) return ready;
+    g4_begin_query = gl4es_GetProcAddress("glBeginQuery"); g4_end_query = gl4es_GetProcAddress("glEndQuery");
+    g4_query_iv = gl4es_GetProcAddress("glGetQueryObjectiv"); g4_query_uiv = gl4es_GetProcAddress("glGetQueryObjectuiv");
+    ready = counting();
+#define PX(name) do { *(void **)&px.name = dlsym(gles, "gl" #name); if (!px.name) ready = 0; } while (0)
+    PX(GenBuffers); PX(BindBuffer); PX(BindBufferBase); PX(BufferData); PX(MapBufferRange); PX(UnmapBuffer); PX(MemoryBarrier);
+    PX(GenQueries); PX(BeginQuery); PX(EndQuery); PX(GetQueryObjectuiv);
+#undef PX
+    const char *extensions = (const char *)real_get_string(GL_EXTENSIONS);
+    if (extensions && strstr(extensions, "GL_EXT_buffer_storage")) *(void **)&px.BufferStorage = dlsym(gles, "glBufferStorageEXT");
+    if (!px.BufferStorage && ready) fprintf(stderr, "[gl-android] no EXT_buffer_storage: pixel counts read through the driver (slower)\n");
+    return ready;
+}
+// Le tracé qui compte part dans une cible de PIXEL_W x PIXEL_H. Dans celle du moteur (l'image entière),
+// il obligerait un GPU à tuiles à l'écrire en mémoire et à la relire. Il n'y dessine rien de visible, et le moteur n'utilise que des proportions.
+#define PIXEL_W 256
+#define PIXEL_H 160
+static struct { GLuint fbo; int on, scissor; GLint draw, viewport[4]; } pixel_target;
+static void pixel_redirect(GLuint program) {
+    static void (*viewport)(GLint, GLint, GLsizei, GLsizei), (*disable)(GLenum), (*gen_fbo)(GLsizei, GLuint *), (*gen_rb)(GLsizei, GLuint *),
+                (*bind_rb)(GLenum, GLuint), (*rb_storage)(GLenum, GLenum, GLsizei, GLsizei), (*fbo_rb)(GLenum, GLenum, GLenum, GLuint);
+    static GLboolean (*is_enabled)(GLenum);
+    GLint counters = 0;
+    if (pixel_target.on) return;
+    glGetProgramiv(program, 0x92D9 /* ACTIVE_ATOMIC_COUNTER_BUFFERS */, &counters);
+    if (counters <= 0) return;
+    if (!viewport) {
+        *(void **)&viewport = dlsym(gles, "glViewport"); *(void **)&disable = dlsym(gles, "glDisable");
+        *(void **)&is_enabled = dlsym(gles, "glIsEnabled"); *(void **)&gen_fbo = dlsym(gles, "glGenFramebuffers");
+        *(void **)&gen_rb = dlsym(gles, "glGenRenderbuffers"); *(void **)&bind_rb = dlsym(gles, "glBindRenderbuffer");
+        *(void **)&rb_storage = dlsym(gles, "glRenderbufferStorage"); *(void **)&fbo_rb = dlsym(gles, "glFramebufferRenderbuffer");
+    }
+    real_get_integerv(GL_DRAW_FRAMEBUFFER_BINDING, &pixel_target.draw);
+    real_get_integerv(GL_VIEWPORT, pixel_target.viewport);
+    pixel_target.scissor = is_enabled(GL_SCISSOR_TEST);
+    if (!pixel_target.fbo) {
+        GLint bound = 0; GLuint rb = 0;
+        real_get_integerv(GL_RENDERBUFFER_BINDING, &bound);
+        gen_rb(1, &rb); bind_rb(GL_RENDERBUFFER, rb); rb_storage(GL_RENDERBUFFER, GL_RGBA8, PIXEL_W, PIXEL_H);
+        bind_rb(GL_RENDERBUFFER, (GLuint)bound);
+        gen_fbo(1, &pixel_target.fbo); real_bind_framebuffer(GL_DRAW_FRAMEBUFFER, pixel_target.fbo);
+        fbo_rb(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, rb);
+    } else real_bind_framebuffer(GL_DRAW_FRAMEBUFFER, pixel_target.fbo);
+    viewport(0, 0, PIXEL_W, PIXEL_H);
+    if (pixel_target.scissor) disable(GL_SCISSOR_TEST);
+    pixel_target.on = 1;
+}
+static void pixel_restore(void) {
+    static void (*viewport)(GLint, GLint, GLsizei, GLsizei), (*enable)(GLenum);
+    if (!pixel_target.on) return;
+    if (!viewport) { *(void **)&viewport = dlsym(gles, "glViewport"); *(void **)&enable = dlsym(gles, "glEnable"); }
+    real_bind_framebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)pixel_target.draw);
+    viewport(pixel_target.viewport[0], pixel_target.viewport[1], pixel_target.viewport[2], pixel_target.viewport[3]);
+    if (pixel_target.scissor) enable(GL_SCISSOR_TEST);
+    pixel_target.on = 0;
+}
+static PixelQuery *pixel_query_of(GLuint id) { return id && id < 4096 && pixel_queries_ready() ? &pixel_queries[id] : NULL; }
+static void begin_query(GLenum target, GLuint id) {
+    PixelQuery *q = target == SAMPLES_PASSED ? pixel_query_of(id) : NULL;
+    if (!q) { pixel_queries_ready(); g4_begin_query(target, id); return; }
+    static const GLuint zero;
+    if (!q->buffer) {
+        px.GenBuffers(1, &q->buffer); px.GenQueries(1, &q->any);
+        px.BindBuffer(ATOMIC_COUNTER_BUFFER, q->buffer);
+        if (px.BufferStorage) {
+            const GLbitfield flags = GL_MAP_READ_BIT | GL_MAP_WRITE_BIT | 0x40 /* PERSISTENT */ | 0x80 /* COHERENT */;
+            px.BufferStorage(ATOMIC_COUNTER_BUFFER, sizeof(zero), &zero, flags);
+            q->count = px.MapBufferRange(ATOMIC_COUNTER_BUFFER, 0, sizeof(zero), flags);
+        }
+    }
+    if (q->count) *q->count = 0;   // le GPU n'y touche plus : la requête précédente est lue ou périmée
+    else {
+        px.BindBuffer(ATOMIC_COUNTER_BUFFER, q->buffer);
+        px.BufferData(ATOMIC_COUNTER_BUFFER, sizeof(zero), &zero, GL_DYNAMIC_READ);
+    }
+    px.BindBufferBase(ATOMIC_COUNTER_BUFFER, 0, q->buffer);
+    px.BeginQuery(GL_ANY_SAMPLES_PASSED, q->any);
+    q->pending = 1; pixel_query = id;
+}
+static void end_query(GLenum target) {
+    PixelQuery *q = target == SAMPLES_PASSED ? pixel_query_of(pixel_query) : NULL;
+    if (!q) { pixel_queries_ready(); g4_end_query(target); return; }
+    px.EndQuery(GL_ANY_SAMPLES_PASSED);
+    px.MemoryBarrier(q->count ? 0x4000 /* CLIENT_MAPPED_BUFFER_BARRIER_BIT */ : 0x200 /* BUFFER_UPDATE_BARRIER_BIT */);
+    // Le nuanceur d'exposition a tracé : c'est son compteur qui répond, sans interroger le pilote.
+    q->exposure = pixel_target.on;
+    unsigned area = (unsigned)pixel_target.viewport[2] * (unsigned)pixel_target.viewport[3] / (PIXEL_W * PIXEL_H);
+    q->scale = area ? area : 1;
+    pixel_restore();
+    px.BindBufferBase(ATOMIC_COUNTER_BUFFER, 0, 0);
+    q->frame = swaps;
+    pixel_query = 0;
+}
+// 1 si le résultat est là (attendu si wait).
+static int pixel_query_finish(PixelQuery *q, int wait) {
+    if (!q->pending) return 1;
+    if (!wait && swaps - q->frame < PIXEL_DELAY) return 0;
+    q->pending = 0; q->result = 0;
+    if (!q->exposure) {
+        GLuint any = 0;
+        px.GetQueryObjectuiv(q->any, GL_QUERY_RESULT, &any);
+        q->result = any != 0;
+    } else if (q->count) q->result = *q->count * q->scale;
+    else {
+        px.BindBuffer(ATOMIC_COUNTER_BUFFER, q->buffer);
+        const GLuint *count = px.MapBufferRange(ATOMIC_COUNTER_BUFFER, 0, sizeof(*count), GL_MAP_READ_BIT);
+        if (count) { q->result = *count * q->scale; px.UnmapBuffer(ATOMIC_COUNTER_BUFFER); }
+        px.BindBuffer(ATOMIC_COUNTER_BUFFER, 0);
+    }
+    return 1;
+}
+static int pixel_query_get(GLuint id, GLenum name, GLuint *value) {
+    PixelQuery *q = pixel_query_of(id);
+    if (!q || !q->buffer) return 0;
+    if (name == GL_QUERY_RESULT_AVAILABLE) *value = (GLuint)pixel_query_finish(q, 0);
+    else if (name == GL_QUERY_RESULT) { pixel_query_finish(q, 1); *value = q->result; }
+    else return 0;
+    return 1;
+}
+static void query_iv(GLuint id, GLenum name, GLint *value) {
+    GLuint v; if (pixel_query_get(id, name, &v)) *value = (GLint)v; else { pixel_queries_ready(); g4_query_iv(id, name, value); }
+}
+static void query_uiv(GLuint id, GLenum name, GLuint *value) {
+    if (!pixel_query_get(id, name, value)) { pixel_queries_ready(); g4_query_uiv(id, name, value); }
+}
+
 // Diagnostic (P2_PASS_DUMP, runtime/gl.c) : état réel du pilote ES pour chaque échantillonneur du programme courant.
 void rt_android_gl_dump_textures(FILE *out) {
     // Par dlsym : un appel direct irait chez gl4es (voir es_fn).
@@ -905,6 +1095,10 @@ void *rt_host_gl_symbol(void *library, const char *name) {
         {"glTexImage2D", (void *)tex_image_2d}, {"glTexSubImage2D", (void *)tex_sub_image_2d},
         {"glTexSubImage3D", (void *)tex_sub_image_3d}, {"glTexSubImage3DEXT", (void *)tex_sub_image_3d},
         {"glCheckFramebufferStatusEXT", (void *)check_framebuffer_status},
+        {"glBeginQuery", (void *)begin_query}, {"glBeginQueryARB", (void *)begin_query},
+        {"glEndQuery", (void *)end_query}, {"glEndQueryARB", (void *)end_query},
+        {"glGetQueryObjectiv", (void *)query_iv}, {"glGetQueryObjectivARB", (void *)query_iv},
+        {"glGetQueryObjectuiv", (void *)query_uiv}, {"glGetQueryObjectuivARB", (void *)query_uiv},
     };
     for (size_t i = 0; i < sizeof(extras) / sizeof(*extras); ++i) {
         if (strcmp(name, extras[i].name)) continue;
@@ -1016,6 +1210,7 @@ static void limit_frame_rate(void) {
 void rt_ios_draws_frame_end(void);   // runtime/ios/srgb.c
 _Atomic unsigned long rt_ios_frames;   // images présentées
 void rt_ios_gl_swap_window(SDL_Window *window) {
+    ++swaps;
     // En arrière-plan : aucun appel GL (le contexte peut ne plus avoir de surface).
     if (rt_ios_app_state() == 2) return;
     ++rt_ios_frames;

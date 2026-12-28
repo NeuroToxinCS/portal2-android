@@ -74,7 +74,7 @@ the game gets, and what looks wrong. If it fails, attach `game.log`: with the de
 | Gets to | **the end of the game**: the person testing finished all of Portal 2 on the Tab S8 Ultra (reported 24 Dec; not seen by the author). MP3 voices need the Miles plugins on the phone. |
 | Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17), buffer-upload stalls (18), black screen after Home (20), crash at quit (21). |
 | Renderer | **Direct3D 9 through DXVK on Vulkan (Turnip), default** since 6 Dec; OpenGL ES (togl -> gl4es) as fallback. See "Vulkan renderer". |
-| Lighting bug (19) | **Gone with DXVK** (GLaDOS eye, dark walls; reported by the person testing, 6 Dec). OpenGL fallback: projected lights and shadows fixed 28 Dec, automatic exposure still missing. |
+| Lighting bug (19) | **Gone with DXVK** (GLaDOS eye, dark walls; reported by the person testing, 6 Dec). OpenGL fallback: projected lights, shadows and automatic exposure fixed 28 Dec; surfaces under projected lights too bright. |
 | Performance | Native 2960x1848: GLaDOS wake-up scene 35 FPS (GPU-bound, thermally throttled); 3/5-1/2 resolution with GSR 1: 58-63. Gel no longer drops to ~10 FPS. See "Vulkan renderer". |
 | Sharp HUD | **Works** (25 Dec, off by default; button in the game's menus): HUD, menus and text at the full screen size over a smaller scene. Crosshair at its native size (smaller, expected); open portals, water and gel not checked yet. See "Render scale". |
 | Not done | touch controls, CPU overhead work, FSR 1 option, frame generation, OpenGL fallback re-test, resume inside a level. |
@@ -265,7 +265,7 @@ its console to `portal2-userdata/portal2/console.log`).
     `P2_GL_STREAM_UNSYNC=0` disables the unsynchronized path (not yet tried for bug 19).
     Then API 28 -> 29: emulated TLS (`__emutls_get_address`) was hot in profiles.
 
-19. **Lighting on the OpenGL fallback: projected lights fixed 28 Dec, exposure still open** (DXVK never had this
+19. **Lighting on the OpenGL fallback: projected lights and exposure fixed 28 Dec, lit surfaces too bright** (DXVK never had this
     bug). The game adds its projected lights in extra additive passes; four faults, three of them in gl4es, broke them:
     * `sampler2DShadow` (and `sampler3D`) uniforms were unknown to gl4es's `uniform.c`: the `glUniform1i` that assigns
       the unit was refused, the sampler stayed on unit 0 next to a `sampler2D`, the pass drew nothing (models);
@@ -277,13 +277,16 @@ its console to `portal2-userdata/portal2/console.log`).
       (`compare_parameter`, `runtime/android/gl_android.c`).
     The gl4es part is in `ios/deps/gl4es-ios.patch`. Checked on a Galaxy A51 (Mali-G72) against DXVK on the Tab S8
     Ultra with the same save (sp_a3_end): light and shadows in the same places, FPS unchanged (17).
-    **Still open**: gl4es's queries are fake (`queries.c` never asks the GPU, the result is always 0) and it does not
-    announce `GL_ARB_occlusion_query`, so the game has no pixel counts: automatic exposure stays at exactly 1
-    (`pc[30].x`; the game allows 0.5 to 2) and light glows, drawn by visible pixels, are probably missing. OpenGL ES 3
-    only answers yes or no (`GL_ANY_SAMPLES_PASSED`), exposure needs real counts. `mat_force_tonemap_scale` needs
-    `sv_cheats 1`, so its 6 Dec test below proves little. New diagnostic: `P2_PASS_DUMP=<existing device dir>` with
+    **Automatic exposure, fixed 28 Dec**: gl4es's queries were fake (always 0), so exposure stayed at 1: dark rooms
+    nearly black, GLaDOS's eye black. OpenGL ES only answers yes or no to a pixel query, so the engine's
+    `luminance_compare_ps20b` now counts its own pixels with an atomic counter, in a small target of its own
+    (`count_pixels`, `pixel_redirect`, `begin_query` in `gl_android.c`; needs ES 3.1, else as before;
+    `P2_GL_OCCLUSION=0` turns it off). Tab S8 Ultra, on against off in the same throttled state: 23-24 against 23-25 FPS.
+    **Still open**: surfaces lit by a projected light are too bright (portal gun 237 of 255 against 170 with DXVK,
+    unlit areas match): additive passes blend sRGB-encoded values (`srgb.c`), Direct3D blends linear ones.
+    `mat_force_tonemap_scale` needs `sv_cheats 1`, so its 6 Dec test below proves little. New diagnostic: `P2_PASS_DUMP=<existing device dir>` with
     `P2_PASS_TRACE` writes every draw of the traced frame (constants, attributes, shader sources, and the textures and
-    filters the driver really has). **Not rechecked yet**: GLaDOS's eye, the
+    filters the driver really has). **Not rechecked yet**: the
     breaker room (sp_a1_wakeup), the white particles, any Adreno device. The investigation before the fix, 6 Dec:
     Symptoms: GLaDOS's yellow eye is black; Wheatley's breaker-room switch
     (sp_a1_wakeup) changes nothing on screen; some textures dark; white particles/splashes under GLaDOS
