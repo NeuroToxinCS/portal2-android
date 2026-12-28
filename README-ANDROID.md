@@ -55,7 +55,8 @@ the chips named in the bundled Turnip driver and what its makers say. None of th
 | Adreno 6xx (610 to 690) | No | Should start; often slower, with less memory |
 | Adreno 8xx (810, 825, 829, 830, 840...) | No | Least certain: the driver's support is newer |
 | Adreno 5xx and older | No | Not supported by Turnip: OpenGL ES renderer at best |
-| Mali, PowerVR, Xclipse and others | No | The device's own Vulkan 1.3 driver if it fits, else OpenGL ES |
+| Mali-G72 (Galaxy A51, Exynos 9611, 6 GB, LineageOS, Android 16) | **Starts and plays, slowly** | OpenGL ES (its Vulkan is 1.1); about 15 FPS in big levels, 25-30 in small rooms |
+| Other Mali, PowerVR, Xclipse and others | No | The device's own Vulkan 1.3 driver if it fits, else OpenGL ES |
 
 If Turnip does not start, the app tries the device's own Vulkan driver, then OpenGL ES. It does not switch by itself
 when Turnip starts but crashes or draws wrongly: see `P2_VK_DRIVER` in "Vulkan renderer" to choose another driver.
@@ -73,7 +74,7 @@ the game gets, and what looks wrong. If it fails, attach `game.log`: with the de
 | Gets to | **the end of the game**: the person testing finished all of Portal 2 on the Tab S8 Ultra (reported 24 Dec; not seen by the author). MP3 voices need the Miles plugins on the phone. |
 | Fixed | menu text (Troubleshooting 13), menu fonts (14), Xbox controller (16), portal views (17), buffer-upload stalls (18), black screen after Home (20), crash at quit (21). |
 | Renderer | **Direct3D 9 through DXVK on Vulkan (Turnip), default** since 6 Dec; OpenGL ES (togl -> gl4es) as fallback. See "Vulkan renderer". |
-| Lighting bug (19) | **Gone with DXVK** (GLaDOS eye, dark walls; reported by the person testing, 6 Dec). Still present on the OpenGL fallback. |
+| Lighting bug (19) | **Gone with DXVK** (GLaDOS eye, dark walls; reported by the person testing, 6 Dec). OpenGL fallback: missing projected lights fixed 28 Dec, still too dark (exposure, some faces). |
 | Performance | Native 2960x1848: GLaDOS wake-up scene 35 FPS (GPU-bound, thermally throttled); 3/5-1/2 resolution with GSR 1: 58-63. Gel no longer drops to ~10 FPS. See "Vulkan renderer". |
 | Sharp HUD | **Works** (25 Dec, off by default; button in the game's menus): HUD, menus and text at the full screen size over a smaller scene. Crosshair at its native size (smaller, expected); open portals, water and gel not checked yet. See "Render scale". |
 | Not done | touch controls, CPU overhead work, FSR 1 option, frame generation, OpenGL fallback re-test, resume inside a level. |
@@ -264,7 +265,23 @@ its console to `portal2-userdata/portal2/console.log`).
     `P2_GL_STREAM_UNSYNC=0` disables the unsynchronized path (not yet tried for bug 19).
     Then API 28 -> 29: emulated TLS (`__emutls_get_address`) was hot in profiles.
 
-19. **Lighting bug: gone with the DXVK renderer (6 Dec, reported by the tester); still open on the OpenGL fallback** (6 Dec). Symptoms: GLaDOS's yellow eye is black; Wheatley's breaker-room switch
+19. **Lighting on the OpenGL fallback: one cause fixed 28 Dec, still too dark** (DXVK never had it). Fixed: the game adds projected
+    lights to models in an additive pass whose shader reads a `sampler2DShadow` (units 4, 6, 7, 8). gl4es's
+    `uniform.c` did not know that type (nor `sampler3D`), so it refused the `glUniform1i` that assigns the unit: the
+    sampler stayed on unit 0, next to a `sampler2D`, and OpenGL ES does not allow two sampler types on one unit, so
+    the light drew nothing. Fixed in `ios/deps/gl4es-ios.patch` (uniform.c, program.c, fpe.c, const.h). Checked on a
+    Galaxy A51 (Mali-G72) with one save in sp_a3_end, before and after: beams, brackets, cables and grates are lit
+    again, same FPS (17). 60 shader programs were affected in that level.
+    **Still open, found 28 Dec**: (a) gl4es's queries are fake (`queries.c` never asks the GPU, the result is always
+    0) and it does not announce `GL_ARB_occlusion_query`, so the game has no pixel counts: automatic exposure stays
+    at exactly 1 (`pc[30].x`; the game allows 0.5 to 2), and light glows, drawn by visible pixels, are probably
+    missing. OpenGL ES 3 only answers yes or no (`GL_ANY_SAMPLES_PASSED`), exposure needs real counts. (b) Some model
+    faces stay black even with `sv_cheats 1` + `mat_force_tonemap_scale 2` (without cheats that command may do
+    nothing, so its 6 Dec test below proves little): to compare with DXVK in the same save. New diagnostic:
+    `P2_PASS_DUMP=<existing device dir>` with `P2_PASS_TRACE` writes every draw of the traced frame (constants,
+    attributes, shader sources). **Not rechecked yet**: GLaDOS's eye, the
+    breaker room (sp_a1_wakeup), the white particles, any Adreno device. The investigation before the fix, 6 Dec:
+    Symptoms: GLaDOS's yellow eye is black; Wheatley's breaker-room switch
     (sp_a1_wakeup) changes nothing on screen; some textures dark; white particles/splashes under GLaDOS
     as she drags on the floor. Believed to be one cause. Ruled out (each tested on the device, no change):
     `cpu_level` 2, `mat_hdr_level` 1/0, `P2_IOS_BGRA=0`, `P2_IOS_SRGB=0` (only darker),

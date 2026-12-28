@@ -395,12 +395,82 @@ static void pass_draw_detail(void) {
             char name[16]; snprintf(name, sizeof(name), "vc[%d]", slots[k]);
             GLint loc = get_location((GLuint)program, name);
             if (loc < 0) continue;
-            GLfloat v[4] = {0};
+            static GLfloat v[4096];   // gl4es rend aussi la suite du tableau
             get_uniformfv((GLuint)program, loc, v);
             n += snprintf(line + n, sizeof(line) - (size_t)n, " vc%d=%.3g,%.3g,%.3g,%.3g", slots[k], v[0], v[1], v[2], v[3]);
         }
     }
     pass_printf("%s\n", line);
+}
+// P2_PASS_DUMP=<dossier> (avec P2_PASS_TRACE) : pour chaque tracé de l'image tracée, draws.txt reçoit
+// le programme, ses constantes et ses attributs (réglages, premier sommet) ; les sources de chaque
+// programme vont dans prog<N>_<i>.glsl.
+static void pass_dump(CPU *c, const char *name) {
+    static const char *dir; static int read; static FILE *out; static uint8_t seen[8192];
+    static void (*geti)(GLenum, GLint *); static GLint (*location)(GLuint, const char *);
+    static void (*uniformfv)(GLuint, GLint, GLfloat *); static void (*attribiv)(GLuint, GLenum, GLint *);
+    static void (*attribfv)(GLuint, GLenum, GLfloat *); static void (*attribptr)(GLuint, GLenum, void **);
+    static void (*attached)(GLuint, GLsizei, GLsizei *, GLuint *); static void (*source)(GLuint, GLsizei, GLsizei *, char *);
+    static GLint (*attrloc)(GLuint, const char *); static void (*bind)(GLenum, GLuint);
+    static void (*subdata)(GLenum, GLintptr, GLsizeiptr, void *);
+    if (!read) {
+        read = 1; dir = getenv("P2_PASS_DUMP");
+        if (dir && *dir) {
+            char path[1024]; snprintf(path, sizeof(path), "%s/draws.txt", dir); out = fopen(path, "w");
+            geti = rt_host_gl_symbol(NULL, "glGetIntegerv"); location = rt_host_gl_symbol(NULL, "glGetUniformLocation");
+            uniformfv = rt_host_gl_symbol(NULL, "glGetUniformfv"); attribiv = rt_host_gl_symbol(NULL, "glGetVertexAttribiv");
+            attribfv = rt_host_gl_symbol(NULL, "glGetVertexAttribfv"); attribptr = rt_host_gl_symbol(NULL, "glGetVertexAttribPointerv");
+            attached = rt_host_gl_symbol(NULL, "glGetAttachedShaders"); source = rt_host_gl_symbol(NULL, "glGetShaderSource");
+            attrloc = rt_host_gl_symbol(NULL, "glGetAttribLocation"); bind = rt_host_gl_symbol(NULL, "glBindBuffer");
+            subdata = rt_host_gl_symbol(NULL, "glGetBufferSubData");
+        }
+    }
+    if (!out || !geti || !location || !uniformfv || !attribiv || !attribfv || !attribptr || !attached || !source || !attrloc || !bind || !subdata) return;
+    GLint program = 0; geti(0x8B8D, &program);
+    if (!program) return;
+    if (program < (GLint)sizeof(seen) && !seen[program]) {
+        seen[program] = 1;
+        GLuint shaders[4]; GLsizei n = 0; attached((GLuint)program, 4, &n, shaders);
+        static char text[262144];
+        for (GLsizei i = 0; i < n; ++i) {
+            GLsizei length = 0; source(shaders[i], sizeof(text), &length, text);
+            char path[1024]; snprintf(path, sizeof(path), "%s/prog%d_%d.glsl", dir, program, (int)i);
+            FILE *f = fopen(path, "w"); if (f) { fwrite(text, 1, (size_t)length, f); fclose(f); }
+        }
+    }
+    uint32_t a = c->esp + 4; int range = strstr(name, "Range") != NULL, based = strstr(name, "BaseVertex") != NULL;
+    uint32_t first = range ? R32(a + 4) : 0, base = based ? R32(a + (range ? 24 : 16)) : 0;
+    fprintf(out, "DRAW %ld fb %u prog %d %s count %u first %u base %d blend %d %#x %#x\n", pass_draws, pass_fb, program, name,
+            R32(a + (range ? 12 : 4)), first, (int)base, (int)pass_blend, pass_src, pass_dst);
+    static const char *arrays[] = {"vc", "pc"};
+    for (int k = 0; k < 2; ++k) for (int i = 0; i < 64; ++i) {
+        char key[16]; snprintf(key, sizeof(key), "%s[%d]", arrays[k], i);
+        GLint loc = location((GLuint)program, key);
+        if (loc < 0) continue;
+        static GLfloat v[4096]; uniformfv((GLuint)program, loc, v);   // gl4es rend aussi la suite du tableau
+        fprintf(out, " %s%d=%.4g,%.4g,%.4g,%.4g", arrays[k], i, v[0], v[1], v[2], v[3]);
+    }
+    fputc('\n', out);
+    GLint array = 0; geti(0x8894 /* ARRAY_BUFFER_BINDING */, &array);
+    for (int i = 0; i < 16; ++i) {
+        char key[8]; snprintf(key, sizeof(key), "v%d", i);
+        GLint loc = attrloc((GLuint)program, key);
+        if (loc < 0) continue;
+        GLint on = 0, size = 0, type = 0, stride = 0, norm = 0, buffer = 0; void *ptr = NULL; GLfloat cur[4] = {0};
+        attribiv((GLuint)loc, 0x8622, &on); attribiv((GLuint)loc, 0x8623, &size); attribiv((GLuint)loc, 0x8624, &stride);
+        attribiv((GLuint)loc, 0x8625, &type); attribiv((GLuint)loc, 0x886A, &norm); attribiv((GLuint)loc, 0x889F, &buffer);
+        attribfv((GLuint)loc, 0x8626, cur); attribptr((GLuint)loc, 0x8645, &ptr);
+        fprintf(out, "  %s loc %d on %d size %d type %#x norm %d stride %d buf %d ptr %p cur %.3g,%.3g,%.3g,%.3g", key, loc, on, size, type,
+                norm, stride, buffer, ptr, cur[0], cur[1], cur[2], cur[3]);
+        if (on && buffer) {
+            uint8_t raw[16] = {0}; bind(GL_ARRAY_BUFFER, (GLuint)buffer);
+            subdata(GL_ARRAY_BUFFER, (GLintptr)ptr + (GLintptr)stride * (GLintptr)(first + base), sizeof(raw), raw);
+            fprintf(out, " data"); for (int b = 0; b < 16; ++b) fprintf(out, " %02x", raw[b]);
+        }
+        fputc('\n', out);
+    }
+    bind(GL_ARRAY_BUFFER, (GLuint)array);
+    fflush(out);
 }
 static void pass_trace(CPU *c, const char *name) {
     uint32_t a = c->esp + 4;
@@ -416,6 +486,7 @@ static void pass_trace(CPU *c, const char *name) {
     } else if (is_draw_call(name)) {
         ++pass_draws;
         pass_draw_detail();
+        pass_dump(c, name);
     } else if (!strncmp(name, "glStencil", 9) || !strcmp(name, "glClearStencil")) {
         ++pass_stencil_calls;
     } else if (!strcmp(name, "glEnable") && R32(a) == GL_STENCIL_TEST) {

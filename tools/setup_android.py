@@ -447,8 +447,16 @@ def get_dxvk(given):
     say('  Vulkan renderer: ready')
 
 
+def libraries_version():
+    """Changes when gl4es's patch does: an updated project must rebuild it, not keep the old library."""
+    sys.path.insert(0, str(ROOT / 'android/deps'))
+    import build_deps
+    return 'build_deps.py finished\n' + build_deps.gl4es_version()
+
+
 def libraries_ready():
-    return (PREFIX / 'complete.txt').is_file()
+    done = PREFIX / 'complete.txt'
+    return done.is_file() and done.read_text(encoding='utf-8') == libraries_version()
 
 
 def get_libraries():
@@ -457,7 +465,7 @@ def get_libraries():
         return
     say('  building SDL, OpenAL, FreeType and gl4es (their sources are downloaded, a few minutes)')
     tool('android/deps/build_deps.py', '--prefix', PREFIX, what='building the libraries')
-    (PREFIX / 'complete.txt').write_text('build_deps.py finished\n')
+    (PREFIX / 'complete.txt').write_text(libraries_version(), encoding='utf-8')
 
 
 # ---------------------------------------------------------------- build

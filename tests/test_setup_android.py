@@ -206,6 +206,23 @@ class SetupAndroidTests(unittest.TestCase):
             self.assertRegex(record[part]['sha256'], '^[0-9a-f]{64}$')
         self.assertTrue(record['turnip']['url'].startswith('https://'))
 
+    def test_libraries_are_rebuilt_when_the_gl4es_patch_changes(self):
+        version = setup.libraries_version()
+        import build_deps
+        patch = self.root / 'gl4es.patch'
+        original = build_deps.GL4ES_PATCH.read_bytes().replace(b'\r\n', b'\n')
+        with mock.patch.object(setup, 'PREFIX', self.root), mock.patch.object(build_deps, 'GL4ES_PATCH', patch):
+            patch.write_bytes(original)
+            self.assertFalse(setup.libraries_ready())
+            (self.root / 'complete.txt').write_text('build_deps.py finished\n')   # versions up to 0.1.2
+            self.assertFalse(setup.libraries_ready())
+            (self.root / 'complete.txt').write_text(version, encoding='utf-8')
+            self.assertTrue(setup.libraries_ready())
+            patch.write_bytes(original.replace(b'\n', b'\r\n'))   # git's line endings on Windows
+            self.assertTrue(setup.libraries_ready())
+            patch.write_bytes(original + b'x')
+            self.assertFalse(setup.libraries_ready())
+
     def test_package_finds_personal_paths(self):
         library = self.root / 'lib.so'
         for text in (b'\0C:/Users/someone/project/a.cpp\0', b'\0C:\\Users\\someone\\a.cpp\0', b'\0/home/someone/a.cpp\0'):

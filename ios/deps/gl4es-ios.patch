@@ -1,3 +1,16 @@
+diff --git a/src/gl/const.h b/src/gl/const.h
+index 3d9563c..a09445b 100644
+--- a/src/gl/const.h
++++ b/src/gl/const.h
+@@ -755,6 +755,8 @@
+ #define GL_FLOAT_MAT4                     0x8B5C
+ #define GL_SAMPLER_2D                     0x8B5E
+ #define GL_SAMPLER_CUBE                   0x8B60
++#define GL_SAMPLER_3D                     0x8B5F
++#define GL_SAMPLER_2D_SHADOW              0x8B62
+ 
+ // Getter
+ #define GL_NUM_EXTENSIONS                 0x821D
 diff --git a/src/gl/directstate.c b/src/gl/directstate.c
 index a2c7edb..05d1309 100644
 --- a/src/gl/directstate.c
@@ -72,7 +85,7 @@ index 498ecc5..8652abf 100644
                  type, 1, 0, GL_UNSIGNED_INT, 1, 0, count, NULL);
          else
 diff --git a/src/gl/fpe.c b/src/gl/fpe.c
-index c21bcf1..bb46381 100644
+index c21bcf1..65e20f6 100644
 --- a/src/gl/fpe.c
 +++ b/src/gl/fpe.c
 @@ -462,6 +462,7 @@ program_t* APIENTRY_GL4ES fpe_CustomShader(program_t* glprogram, fpe_state_t* st
@@ -145,7 +158,16 @@ index c21bcf1..bb46381 100644
          }
          // now find the program
          khint_t k_program;
-@@ -1051,6 +1053,13 @@ int fpe_gettexture(int TMU) {
+@@ -630,6 +632,8 @@ void APIENTRY_GL4ES fpe_SyncUniforms(uniformcache_t *cache, program_t* glprogram
+                     break;
+                 case GL_SAMPLER_2D:
+                 case GL_SAMPLER_CUBE:
++                case GL_SAMPLER_3D:
++                case GL_SAMPLER_2D_SHADOW:
+                 case GL_INT:
+                 case GL_INT_VEC2:
+                 case GL_INT_VEC3:
+@@ -1051,6 +1055,13 @@ int fpe_gettexture(int TMU) {
      return target;
  }
  
@@ -159,7 +181,7 @@ index c21bcf1..bb46381 100644
  void realize_glenv(int ispoint, int first, int count, GLenum type, const void* indices, scratch_t* scratch) {
      // the handling of GL_BGRA size of GL_DOUBLE using 1 scratch in not ideal, and a waste when dealing with Buffers
      // TODO: have the scratch buffer part of the VBO, and tag it dirty when buffer is changed (or always dirty for VBO 0)
-@@ -1105,15 +1114,27 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+@@ -1105,15 +1116,27 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
                  glprogram->fpe_cache = fpe_NewCache();
              glprogram = fpe_CustomShader_DefaultVertex(glprogram, &vertex_state);    // fetch from cache if exist or create it
              program = glprogram->id;
@@ -196,7 +218,7 @@ index c21bcf1..bb46381 100644
          }
          if(glstate->gleshard->program != program)
          {
-@@ -1440,6 +1461,18 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+@@ -1440,6 +1463,18 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
          #undef GO
      }
      // set VertexAttrib if needed
@@ -215,7 +237,7 @@ index c21bcf1..bb46381 100644
      for(int i=0; i<hardext.maxvattrib; i++) 
      if(glprogram->va_size[i])   // only check used VA...
      {
-@@ -1461,6 +1494,8 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+@@ -1461,6 +1496,8 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
              else
                  gles_glDisableVertexAttribArray(i);
          }
@@ -224,7 +246,7 @@ index c21bcf1..bb46381 100644
          // check if new value has to be sent to hardware
          if(v->enabled) {
              // array case
-@@ -1469,7 +1504,17 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+@@ -1469,7 +1506,17 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
                  || v->stride!=w->stride || v->buffer!=w->buffer || (w->real_buffer==0 && v->pointer!=ptr)
                  || v->real_buffer!=w->real_buffer || (w->real_buffer!=0 && v->real_pointer != w->real_pointer) 
                  || w->real_buffer!=glstate->bind_buffer.array) {
@@ -243,7 +265,7 @@ index c21bcf1..bb46381 100644
                      // need to adjust, so first need the min/max (a shame as I already must have that somewhere)
                      int imin, imax;
                      if(type==0) {
-@@ -1571,6 +1616,7 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
+@@ -1571,6 +1618,7 @@ void realize_glenv(int ispoint, int first, int count, GLenum type, const void* i
              gles_glDisableVertexAttribArray(i);
          }
      }
@@ -306,6 +328,19 @@ index 34f00db..ba56cdd 100644
          type_case(GL_UNSIGNED_BYTE, GLubyte, write_each(, * 255.0,))
          type_case(GL_UNSIGNED_SHORT, GLushort, write_each(, / 65535.0f,))
          type_case(GL_INT8_REV, GLubyte, write_each(, * 255.0,))
+diff --git a/src/gl/program.c b/src/gl/program.c
+index 2eaeb02..a1a56b4 100644
+--- a/src/gl/program.c
++++ b/src/gl/program.c
+@@ -608,7 +608,7 @@ static void fill_program(program_t *glprogram)
+         uniform_t *m;
+         khint_t k;
+         kh_foreach(glprogram->uniform, k, m,
+-            if(m->type == GL_SAMPLER_2D || m->type == GL_SAMPLER_CUBE)
++            if(m->type == GL_SAMPLER_2D || m->type == GL_SAMPLER_CUBE || m->type == GL_SAMPLER_3D || m->type == GL_SAMPLER_2D_SHADOW)
+                 memset((char*)glprogram->cache.cache+m->cache_offs, 0xff, m->cache_size);
+         )
+     }
 diff --git a/src/gl/program.h b/src/gl/program.h
 index a788da4..e0dcd0c 100644
 --- a/src/gl/program.h
@@ -392,3 +427,36 @@ index 96e0720..7eade69 100644
          int tgt = ENABLED_TEX2D; // default to TEX2D
          if(IS_TEX3D(tmp))
              tgt = ENABLED_TEX3D;
+diff --git a/src/gl/uniform.c b/src/gl/uniform.c
+index 98b5614..2783476 100644
+--- a/src/gl/uniform.c
++++ b/src/gl/uniform.c
+@@ -33,6 +33,10 @@ int uniformsize(GLenum type) {
+         GOM(GL_FLOAT, GLfloat);
+         GO(GL_SAMPLER_2D, GLint, 1);
+         GO(GL_SAMPLER_CUBE , GLint, 1);
++        // Portal 2: without these two, glUniform1i was refused and the sampler stayed on unit 0,
++        // next to a sampler2D: every projected light (sampler2DShadow) drew nothing.
++        GO(GL_SAMPLER_3D, GLint, 1);
++        GO(GL_SAMPLER_2D_SHADOW, GLint, 1);
+     // Need other types?
+     }
+     return 0;
+@@ -66,6 +70,8 @@ int is_uniform_int(GLenum type) {
+         case GL_BOOL_VEC4:
+         case GL_SAMPLER_2D:
+         case GL_SAMPLER_CUBE:
++        case GL_SAMPLER_3D:
++        case GL_SAMPLER_2D_SHADOW:
+             return 1;
+     }
+     return 0;
+@@ -88,6 +94,8 @@ int n_uniform(GLenum type) {
+         case GL_BOOL:
+         case GL_SAMPLER_2D:
+         case GL_SAMPLER_CUBE:
++        case GL_SAMPLER_3D:
++        case GL_SAMPLER_2D_SHADOW:
+             return 1;
+         case GL_FLOAT_VEC2:
+         case GL_INT_VEC2:

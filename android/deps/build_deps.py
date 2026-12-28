@@ -20,6 +20,7 @@ found under <sdk>/cmake/<version>/bin if they are not on PATH), network access.
 Per-library logs: <prefix>/../log-<name>.txt.
 """
 import argparse
+import hashlib
 import os
 import re
 import shutil
@@ -33,6 +34,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 GL4ES_COMMIT = 'a025615bc79ac43ec911dced8fe5b8eb45a0b72d'
 GL4ES_URL = 'https://github.com/ptitSeb/gl4es.git'
+GL4ES_PATCH = HERE.parent.parent / 'ios/deps/gl4es-ios.patch'
+GL4ES_STAMP = 'p2-patch.txt'   # in gl4es's source folder: gl4es_version() of the patch applied to it
 # name: (archive file name, [urls tried in order]). If every url fails, download the file by hand with a
 # browser and put it in <work>/src/ under that name: the script uses it as is.
 ARCHIVES = {
@@ -44,6 +47,16 @@ ARCHIVES = {
         'https://github.com/freetype/freetype/archive/refs/tags/VER-2-13-3.tar.gz']),   # same sources, from git
     'openal-soft': ('openal-soft-1.23.1.tar.gz', ['https://github.com/kcat/openal-soft/archive/refs/tags/1.23.1.tar.gz']),
 }
+
+
+def gl4es_version():
+    """Changes with the pinned commit and with the patch (line endings aside). Also read by tools/setup_android.py."""
+    return GL4ES_COMMIT + ' ' + hashlib.sha256(GL4ES_PATCH.read_bytes().replace(b'\r\n', b'\n')).hexdigest() + '\n'
+
+
+def gl4es_current(gl4es):
+    stamp = gl4es / GL4ES_STAMP
+    return stamp.is_file() and stamp.read_text(encoding='utf-8') == gl4es_version()
 
 
 def find_ndk(given):
@@ -173,13 +186,17 @@ def main():
 
     # gl4es: pinned commit + the project's patch. core.autocrlf=false keeps the LF the patch expects on Windows.
     gl4es = src / 'gl4es'
+    if gl4es.is_dir() and not gl4es_current(gl4es):
+        print('gl4es: its patch has changed, fetching it again')
+        remove_tree(gl4es)
     if not gl4es.is_dir():
         part = src / 'gl4es.part'   # renamed once cloned, checked out and patched
         remove_tree(part)
         run(['git', 'clone', '-c', 'core.autocrlf=false', GL4ES_URL, str(part)], work / 'log-gl4es.txt')
         run(['git', '-C', str(part), 'checkout', '-q', GL4ES_COMMIT], work / 'log-gl4es.txt')
-        run(['git', '-C', str(part), 'apply', '--ignore-whitespace', str(HERE.parent.parent / 'ios/deps/gl4es-ios.patch')],
+        run(['git', '-C', str(part), 'apply', '--ignore-whitespace', str(GL4ES_PATCH)],
             work / 'log-gl4es.txt')
+        (part / GL4ES_STAMP).write_text(gl4es_version(), encoding='utf-8')
         part.replace(gl4es)
 
     removed = strip_init_constructors(gl4es)
