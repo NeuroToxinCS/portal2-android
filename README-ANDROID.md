@@ -282,12 +282,14 @@ its console to `portal2-userdata/portal2/console.log`).
     `luminance_compare_ps20b` now counts its own pixels with an atomic counter, in a small target of its own
     (`count_pixels`, `pixel_redirect`, `begin_query` in `gl_android.c`; needs ES 3.1, else as before;
     `P2_GL_OCCLUSION=0` turns it off). Tab S8 Ultra, on against off in the same throttled state: 23-24 against 23-25 FPS.
+    Galaxy A51 (Mali-G72), 29 Dec: works, 17.5-18 against 18-18.5 FPS; unlit areas close to DXVK (sp_a3_end: dark wall
+    16 against 17, was 6; shadowed floor 68 against 68, was 39); the breaker room is no longer nearly black.
     **Still open**: surfaces lit by a projected light are too bright (portal gun 237 of 255 against 170 with DXVK,
     unlit areas match): additive passes blend sRGB-encoded values (`srgb.c`), Direct3D blends linear ones.
     `mat_force_tonemap_scale` needs `sv_cheats 1`, so its 6 Dec test below proves little. New diagnostic: `P2_PASS_DUMP=<existing device dir>` with
     `P2_PASS_TRACE` writes every draw of the traced frame (constants, attributes, shader sources, and the textures and
     filters the driver really has). **Not rechecked yet**: the
-    breaker room (sp_a1_wakeup), the white particles, any Adreno device. The investigation before the fix, 6 Dec:
+    breaker switch's effect (sp_a1_wakeup), the white particles, any Adreno device. The investigation before the fix, 6 Dec:
     Symptoms: GLaDOS's yellow eye is black; Wheatley's breaker-room switch
     (sp_a1_wakeup) changes nothing on screen; some textures dark; white particles/splashes under GLaDOS
     as she drags on the floor. Believed to be one cause. Ruled out (each tested on the device, no change):
